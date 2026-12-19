@@ -172,13 +172,14 @@ struct MainWindow::Layout {
     RectF cards[4];
     RectF tableCard, tableRows, logCard, logRows, footer;
     RectF btnEmptyImport, btnClearAll, btnRemove, btnLogClear;
-    float colX[6] = {};
-    float colW[6] = {};
+    // Columns: 0 "#", 1 address, 2 key, 3 balance, 4 status, 5 last checked, 6 last sweep.
+    float colX[7] = {};
+    float colW[7] = {};
     float colLeft = 0, colRight = 0;
-    float rowH = 44, logRowH = 22;
+    float rowH = 38, logRowH = 20;
     int visibleTableRows = 1, visibleLogRows = 1;
-    float tableScrollX = 0, tableScrollW = 6, tableScrollTop = 0, tableScrollH = 0;
-    float logScrollX = 0, logScrollW = 6, logScrollTop = 0, logScrollH = 0;
+    float tableScrollX = 0, tableScrollW = 5, tableScrollTop = 0, tableScrollH = 0;
+    float logScrollX = 0, logScrollW = 5, logScrollTop = 0, logScrollH = 0;
 };
 
 MainWindow::Layout MainWindow::ComputeLayout() const {
@@ -189,66 +190,67 @@ MainWindow::Layout MainWindow::ComputeLayout() const {
     L.s = s;
     L.W = (float)std::max<LONG>(1, rc.right);
     L.H = (float)std::max<LONG>(1, rc.bottom);
-    L.header = RectF(0, 0, L.W, 82.0f * s);
-    L.logo = RectF(24.0f * s, 21.0f * s, 40.0f * s, 40.0f * s);
-    float btnH = 38.0f * s, btnY = 22.0f * s;
-    L.btnStart = RectF(L.W - 24.0f * s - 188.0f * s, btnY, 188.0f * s, btnH);
-    L.btnImport = RectF(L.btnStart.X - 10.0f * s - 152.0f * s, btnY, 152.0f * s, btnH);
+    const float pad = 16.0f * s;
 
-    float cardY = 102.0f * s, cardH = 96.0f * s, gap = 14.0f * s;
-    float cardW = (L.W - 48.0f * s - 3.0f * gap) / 4.0f;
-    for (int i = 0; i < 4; ++i) L.cards[i] = RectF(24.0f * s + i * (cardW + gap), cardY, cardW, cardH);
+    // Compact header.
+    L.header = RectF(0, 0, L.W, 64.0f * s);
+    L.logo = RectF(pad, 15.0f * s, 34.0f * s, 34.0f * s);
+    float btnH = 34.0f * s, btnY = 15.0f * s;
+    L.btnStart = RectF(L.W - pad - 172.0f * s, btnY, 172.0f * s, btnH);
+    L.btnImport = RectF(L.btnStart.X - 8.0f * s - 138.0f * s, btnY, 138.0f * s, btnH);
 
-    float tableTop = cardY + cardH + 16.0f * s;
-    float footerH = 28.0f * s;
-    L.footer = RectF(24.0f * s, L.H - footerH, L.W - 48.0f * s, footerH);
-    float contentBottom = L.H - footerH - 6.0f * s;
-    float avail = std::max(220.0f * s, contentBottom - tableTop - 14.0f * s);
-    float logH = std::clamp(avail * 0.32f, 132.0f * s, 220.0f * s);
+    // Summary cards.
+    float cardY = 76.0f * s, cardH = 76.0f * s, gap = 10.0f * s;
+    float cardW = (L.W - 2.0f * pad - 3.0f * gap) / 4.0f;
+    for (int i = 0; i < 4; ++i) L.cards[i] = RectF(pad + i * (cardW + gap), cardY, cardW, cardH);
+
+    float tableTop = cardY + cardH + 12.0f * s;
+    float footerH = 22.0f * s;
+    L.footer = RectF(pad, L.H - footerH, L.W - 2.0f * pad, footerH);
+    float contentBottom = L.H - footerH - 4.0f * s;
+    float avail = std::max(200.0f * s, contentBottom - tableTop - 10.0f * s);
+    float logH = std::clamp(avail * 0.30f, 96.0f * s, 170.0f * s);
     float tableH = avail - logH;
-    L.tableCard = RectF(24.0f * s, tableTop, L.W - 48.0f * s, tableH);
-    L.logCard = RectF(24.0f * s, tableTop + tableH + 14.0f * s, L.W - 48.0f * s, logH);
+    L.tableCard = RectF(pad, tableTop, L.W - 2.0f * pad, tableH);
+    L.logCard = RectF(pad, tableTop + tableH + 10.0f * s, L.W - 2.0f * pad, logH);
 
-    L.tableRows = RectF(L.tableCard.X, L.tableCard.Y + 44.0f * s + 30.0f * s + 2.0f * s, L.tableCard.Width,
-                        L.tableCard.Height - 44.0f * s - 30.0f * s - 4.0f * s);
-    L.colLeft = L.tableCard.X + 20.0f * s;
-    L.colRight = L.tableCard.GetRight() - 20.0f * s - 6.0f * s;
+    // Table: 36 px card header + 26 px column header.
+    L.tableRows = RectF(L.tableCard.X, L.tableCard.Y + 36.0f * s + 26.0f * s + 1.0f * s, L.tableCard.Width,
+                        L.tableCard.Height - 36.0f * s - 26.0f * s - 2.0f * s);
+    L.colLeft = L.tableCard.X + 16.0f * s;
+    L.colRight = L.tableCard.GetRight() - 16.0f * s - 6.0f * s;
     float innerW = L.colRight - L.colLeft;
-    float wKey = 108.0f * s, wBal = 126.0f * s, wStatus = 166.0f * s, wChecked = 136.0f * s, wSweep = 150.0f * s;
-    float wAddr = std::max(140.0f * s, innerW - (wKey + wBal + wStatus + wChecked + wSweep));
+    float wNum = 32.0f * s, wKey = 92.0f * s, wBal = 110.0f * s, wStatus = 148.0f * s, wChecked = 130.0f * s,
+          wSweep = 120.0f * s;
+    float wAddr = std::max(140.0f * s, innerW - (wNum + wKey + wBal + wStatus + wChecked + wSweep));
+    const float widths[7] = {wNum, wAddr, wKey, wBal, wStatus, wChecked, wSweep};
     L.colX[0] = L.colLeft;
-    L.colX[1] = L.colX[0] + wAddr;
-    L.colX[2] = L.colX[1] + wKey;
-    L.colX[3] = L.colX[2] + wBal;
-    L.colX[4] = L.colX[3] + wStatus;
-    L.colX[5] = L.colX[4] + wChecked;
-    L.colW[0] = wAddr;
-    L.colW[1] = wKey;
-    L.colW[2] = wBal;
-    L.colW[3] = wStatus;
-    L.colW[4] = wChecked;
-    L.colW[5] = wSweep;
-    L.rowH = 44.0f * s;
+    for (int i = 0; i < 7; ++i) {
+        L.colW[i] = widths[i];
+        if (i > 0) L.colX[i] = L.colX[i - 1] + widths[i - 1];
+    }
+    L.rowH = 38.0f * s;
     L.visibleTableRows = std::max(1, (int)std::floor(L.tableRows.Height / L.rowH));
-    L.tableScrollX = L.tableCard.GetRight() - 13.0f * s;
-    L.tableScrollW = 6.0f * s;
-    L.tableScrollTop = L.tableRows.Y + 2.0f * s;
-    L.tableScrollH = std::max(10.0f * s, L.tableRows.Height - 4.0f * s);
+    L.tableScrollX = L.tableCard.GetRight() - 12.0f * s;
+    L.tableScrollW = 5.0f * s;
+    L.tableScrollTop = L.tableRows.Y + 1.0f * s;
+    L.tableScrollH = std::max(8.0f * s, L.tableRows.Height - 2.0f * s);
 
-    L.btnEmptyImport = RectF(L.tableCard.X + L.tableCard.Width * 0.5f - 82.0f * s,
-                             L.tableRows.Y + L.tableRows.Height * 0.5f + 40.0f * s, 164.0f * s, 36.0f * s);
-    L.btnClearAll = RectF(L.tableCard.GetRight() - 16.0f * s - 80.0f * s, L.tableCard.Y + 8.0f * s, 80.0f * s, 28.0f * s);
-    L.btnRemove = RectF(L.btnClearAll.X - 4.0f * s - 74.0f * s, L.tableCard.Y + 8.0f * s, 74.0f * s, 28.0f * s);
+    L.btnEmptyImport = RectF(L.tableCard.X + L.tableCard.Width * 0.5f - 72.0f * s,
+                             L.tableRows.Y + L.tableRows.Height * 0.5f + 26.0f * s, 144.0f * s, 32.0f * s);
+    // "Clear wallets" is a visible outlined action; both buttons are enabled only while stopped.
+    L.btnClearAll = RectF(L.tableCard.GetRight() - 14.0f * s - 104.0f * s, L.tableCard.Y + 6.0f * s, 104.0f * s, 24.0f * s);
+    L.btnRemove = RectF(L.btnClearAll.X - 4.0f * s - 62.0f * s, L.tableCard.Y + 6.0f * s, 62.0f * s, 24.0f * s);
 
-    L.logRows = RectF(L.logCard.X, L.logCard.Y + 40.0f * s + 3.0f * s, L.logCard.Width,
-                      std::max(24.0f * s, L.logCard.Height - 40.0f * s - 8.0f * s));
-    L.logRowH = 22.0f * s;
+    L.logRows = RectF(L.logCard.X, L.logCard.Y + 32.0f * s + 3.0f * s, L.logCard.Width,
+                      std::max(20.0f * s, L.logCard.Height - 32.0f * s - 6.0f * s));
+    L.logRowH = 20.0f * s;
     L.visibleLogRows = std::max(1, (int)std::floor(L.logRows.Height / L.logRowH));
-    L.btnLogClear = RectF(L.logCard.GetRight() - 16.0f * s - 54.0f * s, L.logCard.Y + 8.0f * s, 54.0f * s, 24.0f * s);
-    L.logScrollX = L.logCard.GetRight() - 13.0f * s;
-    L.logScrollW = 6.0f * s;
+    L.btnLogClear = RectF(L.logCard.GetRight() - 14.0f * s - 46.0f * s, L.logCard.Y + 5.0f * s, 46.0f * s, 22.0f * s);
+    L.logScrollX = L.logCard.GetRight() - 12.0f * s;
+    L.logScrollW = 5.0f * s;
     L.logScrollTop = L.logRows.Y;
-    L.logScrollH = std::max(10.0f * s, L.logRows.Height);
+    L.logScrollH = std::max(8.0f * s, L.logRows.Height);
     return L;
 }
 
@@ -268,7 +270,7 @@ RectF MainWindow::TableThumbRect(const Layout& L) const {
     int n = (int)rows_.size();
     if (n <= L.visibleTableRows) return RectF();
     float trackH = L.tableScrollH;
-    float thumbH = std::max(28.0f * L.s, trackH * (float)L.visibleTableRows / (float)n);
+    float thumbH = std::max(22.0f * L.s, trackH * (float)L.visibleTableRows / (float)n);
     int maxTop = std::max(1, n - L.visibleTableRows);
     float frac = (float)std::clamp(tableTopRow_, 0, maxTop) / (float)maxTop;
     float y = L.tableScrollTop + (trackH - thumbH) * frac;
@@ -279,7 +281,7 @@ RectF MainWindow::LogThumbRect(const Layout& L) const {
     int n = (int)logs_.size();
     if (n <= L.visibleLogRows) return RectF();
     float trackH = L.logScrollH;
-    float thumbH = std::max(24.0f * L.s, trackH * (float)L.visibleLogRows / (float)n);
+    float thumbH = std::max(18.0f * L.s, trackH * (float)L.visibleLogRows / (float)n);
     int maxScroll = std::max(1, n - L.visibleLogRows);
     float frac = (float)std::clamp(maxScroll - logScrollFromBottom_, 0, maxScroll) / (float)maxScroll;
     float y = L.logScrollTop + (trackH - thumbH) * frac;
@@ -345,7 +347,7 @@ bool MainWindow::Create(int nCmdShow) {
     if (!RegisterWindowClass()) return false;
     const float s = fonts_.scale;
     DWORD style = WS_OVERLAPPEDWINDOW;
-    RECT rc{0, 0, (int)(1180.0f * s), (int)(780.0f * s)};
+    RECT rc{0, 0, (int)(1020.0f * s), (int)(660.0f * s)};
     AdjustWindowRectEx(&rc, style, TRUE, 0);
     int ww = rc.right - rc.left, wh = rc.bottom - rc.top;
     HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -591,7 +593,7 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         case WM_GETMINMAXINFO: {
             MINMAXINFO* mmi = (MINMAXINFO*)lParam;
-            RECT r{0, 0, (int)(1000.0f * fonts_.scale), (int)(660.0f * fonts_.scale)};
+            RECT r{0, 0, (int)(900.0f * fonts_.scale), (int)(580.0f * fonts_.scale)};
             AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, TRUE, 0);
             mmi->ptMinTrackSize.x = r.right - r.left;
             mmi->ptMinTrackSize.y = r.bottom - r.top;
@@ -873,19 +875,19 @@ void MainWindow::PaintHeader(Graphics& g, const Layout& L) {
 
     // Logo: orange gradient rounded square with a white B.
     GraphicsPath logoPath(FillModeWinding);
-    MakeRoundRect(logoPath, L.logo, 11.0f * s);
+    MakeRoundRect(logoPath, L.logo, 9.0f * s);
     LinearGradientBrush lg(PointF(L.logo.X, L.logo.Y), PointF(L.logo.GetRight(), L.logo.GetBottom()), col::Accent,
                            col::AccentDark);
     g.FillPath(&lg, &logoPath);
-    DrawTextG(g, L"B", *fonts_.logo, RectF(L.logo.X, L.logo.Y - 1.5f * s, L.logo.Width, L.logo.Height), col::White,
+    DrawTextG(g, L"B", *fonts_.logo, RectF(L.logo.X, L.logo.Y - 1.0f * s, L.logo.Width, L.logo.Height), col::White,
              StringAlignmentCenter, StringAlignmentCenter, false);
 
-    float textX = 76.0f * s;
-    float maxTextW = std::max(120.0f * s, L.btnImport.X - textX - 16.0f * s);
-    DrawTextG(g, L"Wallet Watcher", *fonts_.title, RectF(textX, 14.0f * s, maxTextW, 30.0f * s), col::Text,
+    float textX = L.logo.GetRight() + 10.0f * s;
+    float maxTextW = std::max(100.0f * s, L.btnImport.X - textX - 10.0f * s);
+    DrawTextG(g, L"Wallet Watcher", *fonts_.title, RectF(textX, 7.0f * s, maxTextW, 26.0f * s), col::Text,
              StringAlignmentNear, StringAlignmentCenter);
     DrawTextG(g, L"Automatic sweeps from your P2TR wallets to cold storage", *fonts_.smallFont,
-             RectF(textX, 45.0f * s, maxTextW, 20.0f * s), col::TextSecondary, StringAlignmentNear,
+             RectF(textX, 31.0f * s, maxTextW, 18.0f * s), col::TextSecondary, StringAlignmentNear,
              StringAlignmentCenter);
 
     bool running = runState_ != RunState::Stopped;
@@ -954,73 +956,76 @@ void MainWindow::PaintCards(Graphics& g, const Layout& L) {
 
     for (int i = 0; i < 4; ++i) {
         const RectF& c = L.cards[i];
-        FillRoundRect(g, c, 12.0f * s, col::Surface);
-        StrokeRoundRect(g, c, 12.0f * s, col::Border, 1.0f);
+        FillRoundRect(g, c, 10.0f * s, col::Surface);
+        StrokeRoundRect(g, c, 10.0f * s, col::Border, 1.0f);
 
         // Icon disc
-        float cx = c.GetRight() - 32.0f * s, cy = c.Y + 32.0f * s;
-        FillCircle(g, cx, cy, 16.0f * s, cards[i].soft);
+        float cx = c.GetRight() - 14.0f * s - 13.0f * s, cy = c.Y + 27.0f * s;
+        FillCircle(g, cx, cy, 13.0f * s, cards[i].soft);
+        const float is = 0.82f * s;
         if (i == 0) {
-            DrawWalletIcon(g, cx, cy, s, cards[i].accent, 1.8f);
+            DrawWalletIcon(g, cx, cy, is, cards[i].accent, 1.8f);
         } else if (i == 1) {
-            DrawBalanceIcon(g, cx, cy, s, cards[i].accent);
+            DrawBalanceIcon(g, cx, cy, is, cards[i].accent);
         } else if (i == 2) {
-            DrawRuleIcon(g, cx, cy, s, cards[i].accent);
+            DrawRuleIcon(g, cx, cy, is, cards[i].accent);
         } else {
-            DrawGlyph(g, Glyph::Check, RectF(cx - 8.0f * s, cy - 8.0f * s, 16.0f * s, 16.0f * s), cards[i].accent,
-                      2.2f * s);
+            DrawGlyph(g, Glyph::Check, RectF(cx - 6.5f * s, cy - 6.5f * s, 13.0f * s, 13.0f * s), cards[i].accent,
+                      2.0f * s);
         }
 
-        DrawTextG(g, cards[i].label, *fonts_.label, RectF(c.X + 16.0f * s, c.Y + 12.0f * s, c.Width - 62.0f * s, 15.0f * s),
+        DrawTextG(g, cards[i].label, *fonts_.label, RectF(c.X + 14.0f * s, c.Y + 8.0f * s, c.Width - 48.0f * s, 13.0f * s),
                  col::TextSecondary, StringAlignmentNear, StringAlignmentCenter, false);
-        float maxValueW = c.Width - 32.0f * s - 44.0f * s;
+        float maxValueW = c.Width - 28.0f * s - 34.0f * s;
         const Font* valueFont = fonts_.cardValue.get();
         if (MeasureText(g, cards[i].value, *valueFont) > maxValueW) valueFont = fonts_.cardValueSmall.get();
-        DrawTextG(g, cards[i].value, *valueFont, RectF(c.X + 16.0f * s, c.Y + 29.0f * s, maxValueW + 4.0f * s, 32.0f * s),
+        DrawTextG(g, cards[i].value, *valueFont, RectF(c.X + 14.0f * s, c.Y + 21.0f * s, maxValueW + 4.0f * s, 27.0f * s),
                  col::Text, StringAlignmentNear, StringAlignmentCenter);
-        DrawTextG(g, cards[i].sub, *fonts_.tiny, RectF(c.X + 16.0f * s, c.Y + 66.0f * s, c.Width - 32.0f * s, 18.0f * s),
+        DrawTextG(g, cards[i].sub, *fonts_.tiny, RectF(c.X + 14.0f * s, c.Y + 50.0f * s, c.Width - 28.0f * s, 15.0f * s),
                  col::TextMuted, StringAlignmentNear, StringAlignmentCenter);
     }
 }
 
 void MainWindow::PaintTable(Graphics& g, const Layout& L) {
     const float s = L.s;
-    FillRoundRect(g, L.tableCard, 12.0f * s, col::Surface);
-    StrokeRoundRect(g, L.tableCard, 12.0f * s, col::Border, 1.0f);
+    FillRoundRect(g, L.tableCard, 10.0f * s, col::Surface);
+    StrokeRoundRect(g, L.tableCard, 10.0f * s, col::Border, 1.0f);
 
     // Card title + count chip
-    float titleX = L.tableCard.X + 20.0f * s;
-    DrawTextG(g, L"Wallets", *fonts_.h2, RectF(titleX, L.tableCard.Y + 8.0f * s, 120.0f * s, 28.0f * s), col::Text,
+    float titleX = L.tableCard.X + 16.0f * s;
+    float titleY = L.tableCard.Y + 6.0f * s;
+    DrawTextG(g, L"Wallets", *fonts_.h2, RectF(titleX, titleY, 100.0f * s, 24.0f * s), col::Text,
              StringAlignmentNear, StringAlignmentCenter, false);
     float titleW = MeasureText(g, L"Wallets", *fonts_.h2);
-    DrawPill(g, titleX + titleW + 10.0f * s, L.tableCard.Y + 22.0f * s, std::to_wstring(rows_.size()), *fonts_.pill,
-             col::GraySoft, col::GrayText, 20.0f * s, 8.0f * s);
+    DrawPill(g, titleX + titleW + 8.0f * s, titleY + 12.0f * s, std::to_wstring(rows_.size()), *fonts_.pill,
+             col::GraySoft, col::GrayText, 18.0f * s, 7.0f * s);
 
-    // Header buttons
+    // Header buttons: Remove (selected row) and the clearly outlined Clear wallets action.
+    // Both are only active while monitoring is stopped.
     if (!rows_.empty()) {
         bool stopped = runState_ == RunState::Stopped;
         bool removeEnabled = stopped && selectedRow_ >= 0;
         bool clearEnabled = stopped;
         DrawButton(g, L.btnRemove, L"Remove", ButtonStyle::Ghost, hotButton_ == H_REMOVE && removeEnabled,
                    pressedButton_ == H_REMOVE, !removeEnabled, fonts_);
-        DrawButton(g, L.btnClearAll, L"Clear all", ButtonStyle::Ghost, hotButton_ == H_CLEAR_ALL && clearEnabled,
-                   pressedButton_ == H_CLEAR_ALL, !clearEnabled, fonts_);
+        DrawButton(g, L.btnClearAll, L"Clear wallets", ButtonStyle::DangerOutline,
+                   hotButton_ == H_CLEAR_ALL && clearEnabled, pressedButton_ == H_CLEAR_ALL, !clearEnabled, fonts_);
     }
 
-    // Column headers
-    float hy = L.tableCard.Y + 44.0f * s;
-    float hh = 30.0f * s;
-    const wchar_t* labels[6] = {L"ADDRESS", L"KEY", L"BALANCE (BTC)", L"STATUS", L"LAST CHECKED", L"LAST SWEEP"};
-    for (int i = 0; i < 6; ++i) {
-        RectF r(L.colX[i], hy, L.colW[i] - (i == 5 ? 0.0f : 6.0f * s), hh);
-        if (i == 2)
-            DrawTextG(g, labels[i], *fonts_.label, RectF(L.colX[i], hy, L.colW[i] - 12.0f * s, hh), col::TextSecondary,
-                     StringAlignmentFar, StringAlignmentCenter, false);
-        else
-            DrawTextG(g, labels[i], *fonts_.label, r, col::TextSecondary, StringAlignmentNear, StringAlignmentCenter,
-                     false);
+    // Column headers: #, ADDRESS, KEY, BALANCE (BTC), STATUS, LAST CHECKED, LAST SWEEP
+    float hy = L.tableCard.Y + 36.0f * s;
+    float hh = 26.0f * s;
+    const wchar_t* labels[7] = {L"#", L"ADDRESS", L"KEY", L"BALANCE (BTC)", L"STATUS", L"LAST CHECKED", L"LAST SWEEP"};
+    for (int i = 0; i < 7; ++i) {
+        if (i == 3) {
+            DrawTextG(g, labels[i], *fonts_.label, RectF(L.colX[i], hy, L.colW[i] - 10.0f * s, hh),
+                     col::TextSecondary, StringAlignmentFar, StringAlignmentCenter, false);
+        } else {
+            DrawTextG(g, labels[i], *fonts_.label, RectF(L.colX[i], hy, L.colW[i] - (i == 6 ? 0.0f : 4.0f * s), hh),
+                     col::TextSecondary, StringAlignmentNear, StringAlignmentCenter, false);
+        }
     }
-    StrokeLine(g, L.tableCard.X + 14.0f * s, hy + hh - 0.5f, L.tableCard.GetRight() - 14.0f * s, hy + hh - 0.5f,
+    StrokeLine(g, L.tableCard.X + 12.0f * s, hy + hh - 0.5f, L.tableCard.GetRight() - 12.0f * s, hy + hh - 0.5f,
                col::Divider, 1.0f);
 
     // Rows
@@ -1029,12 +1034,12 @@ void MainWindow::PaintTable(Graphics& g, const Layout& L) {
     if (rows_.empty()) {
         float cx = L.tableCard.X + L.tableCard.Width * 0.5f;
         float cy = L.tableRows.Y + L.tableRows.Height * 0.5f;
-        FillCircle(g, cx, cy - 50.0f * s, 27.0f * s, col::AccentSoft);
-        DrawWalletIcon(g, cx, cy - 50.0f * s, 1.25f * s, col::Accent, 2.0f);
-        DrawTextG(g, L"No wallets imported yet", *fonts_.h2, RectF(L.tableCard.X, cy - 12.0f * s, L.tableCard.Width, 24.0f * s),
+        FillCircle(g, cx, cy - 38.0f * s, 22.0f * s, col::AccentSoft);
+        DrawWalletIcon(g, cx, cy - 38.0f * s, 1.0f * s, col::Accent, 2.0f);
+        DrawTextG(g, L"No wallets imported yet", *fonts_.h2, RectF(L.tableCard.X, cy - 12.0f * s, L.tableCard.Width, 22.0f * s),
                  col::Text, StringAlignmentCenter, StringAlignmentCenter, false);
         DrawTextG(g, L"Import an Excel or CSV file with your wallet addresses and private keys to begin.",
-                 *fonts_.smallFont, RectF(L.tableCard.X + 30.0f * s, cy + 11.0f * s, L.tableCard.Width - 60.0f * s, 20.0f * s),
+                 *fonts_.smallFont, RectF(L.tableCard.X + 24.0f * s, cy + 9.0f * s, L.tableCard.Width - 48.0f * s, 18.0f * s),
                  col::TextSecondary, StringAlignmentCenter, StringAlignmentCenter);
         DrawButton(g, L.btnEmptyImport, L"Import Wallets", ButtonStyle::Primary, hotButton_ == H_EMPTY_IMPORT,
                    pressedButton_ == H_EMPTY_IMPORT, false, fonts_, Glyph::Import);
@@ -1047,41 +1052,44 @@ void MainWindow::PaintTable(Graphics& g, const Layout& L) {
             float y = L.tableRows.Y + k * L.rowH;
             float cy = y + L.rowH * 0.5f;
             if (idx == selectedRow_) {
-                FillRoundRect(g, RectF(L.tableCard.X + 6.0f * s, y + 1.0f * s, L.tableCard.Width - 12.0f * s, L.rowH - 2.0f * s),
-                              8.0f * s, col::SelectedRow);
+                FillRoundRect(g, RectF(L.tableCard.X + 5.0f * s, y + 1.0f * s, L.tableCard.Width - 10.0f * s, L.rowH - 2.0f * s),
+                              7.0f * s, col::SelectedRow);
             } else if (idx == hotRow_) {
-                FillRoundRect(g, RectF(L.tableCard.X + 6.0f * s, y + 1.0f * s, L.tableCard.Width - 12.0f * s, L.rowH - 2.0f * s),
-                              8.0f * s, col::HoverRow);
+                FillRoundRect(g, RectF(L.tableCard.X + 5.0f * s, y + 1.0f * s, L.tableCard.Width - 10.0f * s, L.rowH - 2.0f * s),
+                              7.0f * s, col::HoverRow);
             }
-            DrawTextG(g, U(util::Shorten(row.wallet.address, 14, 10)), *fonts_.addr,
-                     RectF(L.colX[0], y, L.colW[0] - 10.0f * s, L.rowH), col::Text, StringAlignmentNear,
+            // Row number (#): 1-based position in the imported wallet list.
+            DrawTextG(g, std::to_wstring(idx + 1), *fonts_.smallFont, RectF(L.colX[0], y, L.colW[0] - 2.0f * s, L.rowH),
+                     col::TextMuted, StringAlignmentNear, StringAlignmentCenter, false);
+            DrawTextG(g, U(util::Shorten(row.wallet.address, 12, 8)), *fonts_.addr,
+                     RectF(L.colX[1], y, L.colW[1] - 8.0f * s, L.rowH), col::Text, StringAlignmentNear,
                      StringAlignmentCenter);
             if (row.wallet.verified) {
-                DrawPill(g, L.colX[1], cy, L"Verified", *fonts_.pill, col::GreenSoft, col::GreenText, 22.0f * s, 9.0f * s);
+                DrawPill(g, L.colX[2], cy, L"Verified", *fonts_.pill, col::GreenSoft, col::GreenText, 19.0f * s, 8.0f * s);
             } else {
-                DrawPill(g, L.colX[1], cy, L"Watch-only", *fonts_.pill, col::AmberSoft, col::AmberText, 22.0f * s,
-                         9.0f * s);
+                DrawPill(g, L.colX[2], cy, L"Watch-only", *fonts_.pill, col::AmberSoft, col::AmberText, 19.0f * s,
+                         8.0f * s);
             }
             std::wstring bal = row.hasBalance ? U(util::FormatBtc(row.balanceSats)) : L"\x2014";
-            DrawTextG(g, bal, *fonts_.body, RectF(L.colX[2], y, L.colW[2] - 12.0f * s, L.rowH),
+            DrawTextG(g, bal, *fonts_.body, RectF(L.colX[3], y, L.colW[3] - 10.0f * s, L.rowH),
                      row.hasBalance && row.balanceSats > 0 ? col::Text : col::TextSecondary, StringAlignmentFar,
                      StringAlignmentCenter, false);
             StatusPill sp = StatusPillFor(row.status);
-            DrawPill(g, L.colX[3], cy, sp.text, *fonts_.pill, sp.bg, sp.fg, 22.0f * s, 9.0f * s);
+            DrawPill(g, L.colX[4], cy, sp.text, *fonts_.pill, sp.bg, sp.fg, 19.0f * s, 8.0f * s);
             std::wstring checkedText =
                 row.lastChecked > 0 ? U(util::FormatLocalTime(row.lastChecked, "%Y-%m-%d %H:%M:%S")) : L"\x2014";
-            DrawTextG(g, checkedText, *fonts_.smallFont, RectF(L.colX[4], y, L.colW[4], L.rowH), col::TextSecondary,
+            DrawTextG(g, checkedText, *fonts_.smallFont, RectF(L.colX[5], y, L.colW[5], L.rowH), col::TextSecondary,
                      StringAlignmentNear, StringAlignmentCenter, false);
             if (!row.lastSweepTxid.empty()) {
                 DrawTextG(g, U(util::Shorten(row.lastSweepTxid, 8, 6)), *fonts_.monoSmall,
-                         RectF(L.colX[5], y, L.colW[5], L.rowH), col::GreenDark, StringAlignmentNear,
+                         RectF(L.colX[6], y, L.colW[6], L.rowH), col::GreenDark, StringAlignmentNear,
                          StringAlignmentCenter, false);
             } else {
-                DrawTextG(g, L"\x2014", *fonts_.monoSmall, RectF(L.colX[5], y, L.colW[5], L.rowH), col::TextMuted,
+                DrawTextG(g, L"\x2014", *fonts_.monoSmall, RectF(L.colX[6], y, L.colW[6], L.rowH), col::TextMuted,
                          StringAlignmentNear, StringAlignmentCenter, false);
             }
             if (idx + 1 < (int)rows_.size()) {
-                StrokeLine(g, L.tableCard.X + 14.0f * s, y + L.rowH - 0.5f, L.tableCard.GetRight() - 14.0f * s,
+                StrokeLine(g, L.tableCard.X + 12.0f * s, y + L.rowH - 0.5f, L.tableCard.GetRight() - 12.0f * s,
                            y + L.rowH - 0.5f, col::Divider, 1.0f);
             }
         }
@@ -1101,9 +1109,9 @@ void MainWindow::PaintTable(Graphics& g, const Layout& L) {
 
 void MainWindow::PaintLog(Graphics& g, const Layout& L) {
     const float s = L.s;
-    FillRoundRect(g, L.logCard, 12.0f * s, col::Surface);
-    StrokeRoundRect(g, L.logCard, 12.0f * s, col::Border, 1.0f);
-    DrawTextG(g, L"Activity", *fonts_.h2, RectF(L.logCard.X + 20.0f * s, L.logCard.Y + 7.0f * s, 140.0f * s, 26.0f * s),
+    FillRoundRect(g, L.logCard, 10.0f * s, col::Surface);
+    StrokeRoundRect(g, L.logCard, 10.0f * s, col::Border, 1.0f);
+    DrawTextG(g, L"Activity", *fonts_.h2, RectF(L.logCard.X + 16.0f * s, L.logCard.Y + 4.0f * s, 140.0f * s, 24.0f * s),
              col::Text, StringAlignmentNear, StringAlignmentCenter, false);
     bool canClear = !logs_.empty();
     DrawButton(g, L.btnLogClear, L"Clear", ButtonStyle::Ghost, hotButton_ == H_LOG_CLEAR && canClear,
@@ -1128,12 +1136,12 @@ void MainWindow::PaintLog(Graphics& g, const Layout& L) {
         float y = L.logRows.Y + r * L.logRowH;
         float cy = y + L.logRowH * 0.5f;
         DrawTextG(g, U(util::FormatLocalTime(e.timestamp, "%Y-%m-%d %H:%M:%S")), *fonts_.monoSmall,
-                 RectF(L.logRows.X + 20.0f * s, y, 132.0f * s, L.logRowH), col::TextMuted, StringAlignmentNear,
+                 RectF(L.logRows.X + 16.0f * s, y, 126.0f * s, L.logRowH), col::TextMuted, StringAlignmentNear,
                  StringAlignmentCenter, false);
-        FillCircle(g, L.logRows.X + 160.0f * s, cy, 3.0f * s, LogDotColor(e.level));
-        float msgX = L.logRows.X + 172.0f * s;
+        FillCircle(g, L.logRows.X + 149.0f * s, cy, 2.8f * s, LogDotColor(e.level));
+        float msgX = L.logRows.X + 159.0f * s;
         DrawTextG(g, U(e.text), *fonts_.logText,
-                 RectF(msgX, y, L.logCard.GetRight() - 24.0f * s - msgX, L.logRowH), LogColor(e.level),
+                 RectF(msgX, y, L.logCard.GetRight() - 16.0f * s - msgX, L.logRowH), LogColor(e.level),
                  StringAlignmentNear, StringAlignmentCenter);
     }
     g.Restore(state);
@@ -1168,12 +1176,12 @@ void MainWindow::PaintFooter(Graphics& g, const Layout& L) {
             left += L"  \x00B7  last cycle " + U(util::FormatLocalTime(lastCycleAt_, "%Y-%m-%d %H:%M:%S"));
     }
     float cy = L.footer.Y + L.footer.Height * 0.5f;
-    FillCircle(g, L.footer.X + 4.0f * s, cy, 3.5f * s, dot);
-    DrawTextG(g, left, *fonts_.smallFont,
-             RectF(L.footer.X + 14.0f * s, L.footer.Y, L.footer.Width * 0.62f, L.footer.Height), col::TextSecondary,
+    FillCircle(g, L.footer.X + 3.0f * s, cy, 3.0f * s, dot);
+    DrawTextG(g, left, *fonts_.tiny,
+             RectF(L.footer.X + 10.0f * s, L.footer.Y, L.footer.Width * 0.62f, L.footer.Height), col::TextSecondary,
              StringAlignmentNear, StringAlignmentCenter);
     std::wstring right = U(bitcoin::GetNetworkInfo(cfg_.network).displayName) + L"  \x00B7  " + U(ApiDisplayText());
-    DrawTextG(g, right, *fonts_.smallFont,
+    DrawTextG(g, right, *fonts_.tiny,
              RectF(L.footer.X + L.footer.Width * 0.4f, L.footer.Y, L.footer.Width * 0.6f, L.footer.Height),
              col::TextSecondary, StringAlignmentFar, StringAlignmentCenter);
 }

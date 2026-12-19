@@ -135,6 +135,10 @@ class E2E:
         if self.args.no_screenshots:
             return
         try:
+            if hwnd and win32gui.IsWindow(hwnd) and win32gui.GetClassName(hwnd) == 'BtcWalletWatcherMainWnd':
+                # Clear hover state so row tooltips do not cover the table in screenshots.
+                win32gui.SendMessage(hwnd, 0x02A3, 0, 0)  # WM_MOUSELEAVE
+                time.sleep(0.25)
             shot_window(hwnd, os.path.join(self.rt, 'shots', name))
         except Exception as e:  # noqa: BLE001
             print(f'  (screenshot skipped: {e})', flush=True)
@@ -203,7 +207,7 @@ class E2E:
 
     def import_csv(self, h, path):
         W, H = client_size(h)
-        click_client(h, W - 298, 41)
+        click_client(h, W - 262, 32)
         fd = self.wait_for(lambda: win32gui.FindWindow('#32770', 'Import wallet file'), 8, 'open file dialog')
         time.sleep(1.0)
         edit = find_child(fd, 'Edit', 1148)
@@ -266,7 +270,7 @@ class E2E:
         self.import_csv(h, os.path.join(ROOT, 'tests', 'fixtures', 'e2e_wallets.csv'))
         self.shot(h, '03_imported.png')
         W, H = client_size(h)
-        click_client(h, W - 118, 41)
+        click_client(h, W - 101, 32)
         self.wait_for(lambda: self.broadcast_count() >= 2, 20, 'first two sweep broadcasts')
         self.wait_for(lambda: self.log_count('Cycle complete - 4 checked, 2 above threshold, 2 swept, 0 errors') >= 1,
                       10, 'first cycle summary')
@@ -358,7 +362,7 @@ class E2E:
         self.check(len(self.telegram_messages()) == 6, 'Telegram mock received notifications for both re-sweeps')
 
         print('== Phase 4: stop, close to tray, tray Open, tray Exit ==', flush=True)
-        click_client(h, W - 118, 41)
+        click_client(h, W - 101, 32)
         self.wait_for(lambda: win32gui.GetWindowText(h) == 'Bitcoin Wallet Watcher', 8, 'monitoring to stop')
         self.check(self.log_count('Monitoring stopped.') >= 1, 'monitoring stopped cleanly')
         win32gui.PostMessage(h, WM_CLOSE, 0, 0)
@@ -387,7 +391,7 @@ class E2E:
         starts_before = self.log_count('Monitoring started - 4 wallets, every 5s, threshold 0.00003 BTC')
         cycles_before = self.log_count('Cycle complete - 4 checked, 0 above threshold, 0 swept, 0 errors')
         W, H = client_size(h)
-        click_client(h, W - 118, 41)
+        click_client(h, W - 101, 32)
         self.wait_for(lambda: self.log_count('Monitoring started - 4 wallets, every 5s, threshold 0.00003 BTC') > starts_before, 10,
                       'monitoring restart after relaunch')
         self.wait_for(lambda: self.log_count('Cycle complete - 4 checked, 0 above threshold, 0 swept, 0 errors') > cycles_before, 15,
@@ -397,6 +401,32 @@ class E2E:
         self.wait_for(lambda: win32gui.GetWindowText(h) == 'Bitcoin Wallet Watcher', 8, 'stop after relaunch')
         self.exit_app()
         self.check(self.app_proc.poll() is not None, 'relaunched instance exited')
+
+        print('== Phase 6: Clear wallets button (only while stopped) ==', flush=True)
+        loaded_before = self.log_count('Loaded 4 saved wallets for Regtest.')
+        h = self.launch_app(use_env=False)
+        self.wait_for(lambda: self.log_count('Loaded 4 saved wallets for Regtest.') > loaded_before, 8,
+                      'saved wallets loaded before clearing')
+        W, H = client_size(h)
+        self.check(W <= 1040 and H <= 680, f'compact default window size ({W}x{H})')
+        self.shot(h, '09_before_clear.png')
+        removed_before = self.log_count('Removed all wallets from the list.')
+        click_client(h, W - 82, 182)  # "Clear wallets" button in the wallet table header
+        mb = self.wait_for(lambda: win32gui.FindWindow('#32770', 'Clear Wallets'), 6, 'Clear Wallets confirmation')
+        win32gui.PostMessage(mb, win32con.WM_COMMAND, 6, 0)  # IDYES
+        self.wait_for(lambda: self.log_count('Removed all wallets from the list.') > removed_before, 6,
+                      'wallets removed after confirming Clear wallets')
+        time.sleep(0.6)
+        self.shot(h, '10_after_clear.png')
+        self.exit_app()
+        loaded_before = self.log_count('Loaded 4 saved wallets for Regtest.')
+        h = self.launch_app(use_env=False)
+        time.sleep(0.8)
+        self.check(self.log_count('Loaded 4 saved wallets for Regtest.') == loaded_before,
+                   'cleared wallets are not restored after relaunch')
+        self.shot(h, '11_empty_after_clear.png')
+        command(h, CMD_EXIT)
+        self.wait_for(lambda: self.app_proc.poll() is not None, 6, 'app exit after clear verification')
         print(f'\nE2E PASSED ({len(self.checks)} assertions)', flush=True)
 
     def cleanup(self):

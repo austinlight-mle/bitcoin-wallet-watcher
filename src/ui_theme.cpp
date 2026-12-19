@@ -37,25 +37,26 @@ void Fonts::Init(int newDpi) {
     mono = std::make_unique<FontFamily>(L"Consolas");
     auto px = [&](float v) { return v * scale; };
     int semiStyle = semiFallbackActive ? FontStyleBold : FontStyleRegular;
-    logo = MakeFont(sans.get(), px(25), FontStyleBold);
-    title = MakeFont(semi.get(), px(22), semiStyle);
+    // Compact sizes for the desktop app; dialogs still read comfortably at these values.
+    logo = MakeFont(sans.get(), px(21), FontStyleBold);
+    title = MakeFont(semi.get(), px(19), semiStyle);
     dialogTitle = MakeFont(semi.get(), px(21), semiStyle);
-    h2 = MakeFont(semi.get(), px(15), semiStyle);
-    h3 = MakeFont(semi.get(), px(13.5f), semiStyle);
+    h2 = MakeFont(semi.get(), px(14), semiStyle);
+    h3 = MakeFont(semi.get(), px(13), semiStyle);
     big = MakeFont(semi.get(), px(20), semiStyle);
-    body = MakeFont(sans.get(), px(13), FontStyleRegular);
-    bodyBold = MakeFont(semi.get(), px(13), semiStyle);
-    button = MakeFont(semi.get(), px(12.5f), semiStyle);
-    smallFont = MakeFont(sans.get(), px(11.5f), FontStyleRegular);
-    smallBoldFont = MakeFont(semi.get(), px(11.5f), semiStyle);
+    body = MakeFont(sans.get(), px(12.5f), FontStyleRegular);
+    bodyBold = MakeFont(semi.get(), px(12.5f), semiStyle);
+    button = MakeFont(semi.get(), px(12), semiStyle);
+    smallFont = MakeFont(sans.get(), px(11), FontStyleRegular);
+    smallBoldFont = MakeFont(semi.get(), px(11), semiStyle);
     tiny = MakeFont(sans.get(), px(10.5f), FontStyleRegular);
-    label = MakeFont(semi.get(), px(10.5f), semiStyle);
-    pill = MakeFont(semi.get(), px(11), semiStyle);
-    cardValue = MakeFont(semi.get(), px(21), semiStyle);
-    cardValueSmall = MakeFont(semi.get(), px(16.5f), semiStyle);
-    addr = MakeFont(mono.get(), px(12.5f), FontStyleRegular);
-    monoSmall = MakeFont(mono.get(), px(11), FontStyleRegular);
-    logText = MakeFont(sans.get(), px(12), FontStyleRegular);
+    label = MakeFont(semi.get(), px(9.5f), semiStyle);
+    pill = MakeFont(semi.get(), px(10.5f), semiStyle);
+    cardValue = MakeFont(semi.get(), px(19), semiStyle);
+    cardValueSmall = MakeFont(semi.get(), px(15), semiStyle);
+    addr = MakeFont(mono.get(), px(11.5f), FontStyleRegular);
+    monoSmall = MakeFont(mono.get(), px(10.5f), FontStyleRegular);
+    logText = MakeFont(sans.get(), px(11.5f), FontStyleRegular);
     inputLabel = MakeFont(semi.get(), px(11.5f), semiStyle);
 }
 
@@ -211,6 +212,12 @@ void DrawButton(Graphics& g, const RectF& rect, const std::wstring& label, Butto
         case ButtonStyle::Soft:
             bg = disabled ? Rgb(0xF8FAFC) : pressed ? Rgb(0xE0F2E8) : hovered ? Rgb(0xD5F5E1) : col::GreenSoft;
             fg = disabled ? col::TextMuted : col::GreenText;
+            break;
+        case ButtonStyle::DangerOutline:
+            bg = disabled ? Rgb(0xF8FAFC) : pressed ? Rgb(0xFEE2E2) : hovered ? Rgb(0xFEF2F2) : col::Surface;
+            border = hasBorder = true;
+            border = disabled ? col::Border : Rgb(0xFCA5A5);
+            fg = disabled ? col::TextMuted : col::RedDark;
             break;
         case ButtonStyle::Ghost:
         default:

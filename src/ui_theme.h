@@ -92,7 +92,7 @@ struct PillMetrics {
 float DrawPill(Gdiplus::Graphics& g, float x, float centerY, const std::wstring& text, const Gdiplus::Font& font,
                const Gdiplus::Color& bg, const Gdiplus::Color& fg, float height, float padH);
 
-enum class ButtonStyle { Primary, Danger, Secondary, Ghost, Soft, Disabled };
+enum class ButtonStyle { Primary, Danger, Secondary, Ghost, Soft, DangerOutline, Disabled };
 enum class Glyph { None, Play, Stop, Import, Plus, Check };
 
 void DrawGlyph(Gdiplus::Graphics& g, Glyph glyph, const Gdiplus::RectF& box, const Gdiplus::Color& color,

@@ -13,3 +13,5 @@
 # Python caches
 __pycache__/
 *.pyc
+
+*.xlsx

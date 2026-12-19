@@ -25,11 +25,12 @@ The built executable is `dist\BtcWalletWatcher.exe` (about 2.2 MB, statically li
 ### Main window
 
 - Summary cards: wallet counts, live total balance, current sweep rule, and amount swept in this session.
-- Wallet table: address, key status (`Verified` / `Watch-only`), balance, run status, last check time, and last sweep txid.
+- **Compact layout:** default window is 1020×660 px (minimum 900×580) with tighter margins, shorter header, 76 px summary cards and 38 px table rows.
+- Wallet table: numbered rows (`#` 1…N in import/list order), address, key status (`Verified` / `Watch-only`), balance, run status, last check time, and last sweep txid.
 - Activity log with timestamped events; also written to `logs\app.log` in the config folder. **Clear** only clears the view.
 - Footer showing monitoring state, countdown to the next cycle, network and API endpoint.
 - **Display formatting for long-running use:** BTC amounts never show trailing fractional zeros (`0.001 BTC`, `0.00005 BTC`, `0.00025 BTC`, `0 BTC`), and every timestamp shown or logged — activity log, Last checked, footer last cycle, `app.log`, Telegram — includes the full local date (`YYYY-MM-DD HH:MM:SS`, UTC in Telegram). Fee rates and cycle durations are trimmed the same way (`1.5 sat/vB`, `2 sat/vB`, `0.14s`).
-- Inline controls: **Import Wallets**, **Start/Stop Monitoring**, **Remove**, **Clear all**, context menu (copy address, copy last sweep txid, remove) and double-click to copy an address.
+- Inline controls: **Import Wallets**, **Start/Stop Monitoring**, **Remove**, **Clear wallets** (red-outlined button in the wallet table header; enabled **only while not monitoring**, asks for confirmation, then removes all imported wallets from the list and saved config), context menu (copy address, copy last sweep txid, remove) and double-click to copy an address.
 - Menu bar: **File** (import, start/stop, exit), **Settings**, **Help** (about).
 
 ### Settings
@@ -63,7 +64,7 @@ Saving settings while monitoring is running stops the current worker and restart
 
 ### Monitoring and sweeping
 
-**Every imported wallet stays in the watch list for the lifetime of the configuration.** A successful sweep never removes or pauses the address: status returns to `Watching` on the next cycle, and a new deposit to an address that was already swept is detected and swept again (verified in the E2E test). Only **Remove** / **Clear all** (while stopped) or importing a different data directory changes the list.
+**Every imported wallet stays in the watch list for the lifetime of the configuration.** A successful sweep never removes or pauses the address: status returns to `Watching` on the next cycle, and a new deposit to an address that was already swept is detected and swept again (verified in the E2E test). Only **Remove** / **Clear wallets** (while stopped) or importing a different data directory changes the list.
 
 Every interval, for every compatible wallet:
 
@@ -118,18 +119,19 @@ Mempool.space's public endpoint rate-limited this machine after ~21 rapid reques
 
 | | |
 |---|---|
-| ![](docs/screenshots/dashboard.png) Dashboard | ![](docs/screenshots/import-mapping.png) Column mapping (private key first) & both derivation rules |
+| ![](docs/screenshots/dashboard.png) Compact dashboard with numbered rows | ![](docs/screenshots/import-mapping.png) Column mapping (private key first) & both derivation rules |
 | ![](docs/screenshots/settings.png) Settings + Telegram test | ![](docs/screenshots/sweeps-regtest.png) Sweeps completing on regtest |
-| ![](docs/screenshots/keys-xlsx-verification.png) Provided `keys.xlsx`: 113 verified direct-P2TR wallets | ![](docs/screenshots/re-sweep.png) Previously swept wallets swept again after new deposits (6 sweeps total) |
+| ![](docs/screenshots/keys-xlsx-verification.png) Provided workbook (`recovered_keys.xlsx`, 136 rows): all verified direct-P2TR | ![](docs/screenshots/re-sweep.png) Previously swept wallets swept again after new deposits (6 sweeps total) |
+| ![](docs/screenshots/clear-wallets.png) **Clear wallets** button (outlined, enabled only while stopped) | ![](docs/screenshots/after-clear.png) After clearing: empty list, log entry, confirmation persisted |
 
 ## About the provided sample data (`keys.xlsx` and `.env`)
 
 - `.env` is loaded correctly on first run. The existing key spelling `DESTINATION_ADDDRESS` is accepted; `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` populate Settings. The destination is a valid mainnet P2TR address.
-- **`keys.xlsx` is valid — it uses direct (untweaked) Taproot outputs, not BIP86.** For all 113 rows:
+- **The provided workbook is valid — it uses direct (untweaked) Taproot outputs, not BIP86.** It was originally `keys.xlsx` (113 rows) and now lives in the workspace as `recovered_keys.xlsx` (136 rows; all rows, including the added ones, pass verification). For every row:
   - `pubkey_x` equals the x-only public key `P = x(d·G)` (even-Y lift) of the supplied `private_key_hex`.
   - The 32-byte witness program inside `p2tr_address` equals `pubkey_x` itself, i.e. the output key is `Q = P` with no `H_TapTweak` step (Bitcoin Core calls this a `rawtr` output).
-  - Consensus does not require an output key to be tweaked: the owner can spend it with a BIP340 Schnorr signature made directly with `d` (normalized to even-Y) under `P`. The app now supports this rule and signs such inputs directly.
-  - Result in the updated app: **113 verified (0 BIP86, 113 direct P2TR), 0 mismatches, 0 invalid** — see `docs/screenshots/keys-xlsx-verification.png`. Because these are non-BIP86 outputs, recovery tools that only scan BIP86 addresses will not find them by seed phrase; keep `keys.xlsx`/the raw keys safe. The app handles them from the imported key and address as-is.
+  - Consensus does not require an output key to be tweaked: the owner can spend it with a BIP340 Schnorr signature made directly with `d` (normalized to even-Y) under `P`. The app supports this rule and signs such inputs directly.
+  - Result: **every row verifies (0 BIP86, all direct P2TR), 0 mismatches, 0 invalid** — see `docs/screenshots/keys-xlsx-verification.png`. Because these are non-BIP86 outputs, recovery tools that only scan BIP86 addresses will not find them by seed phrase; keep the workbook/raw keys safe. The app handles them from the imported key and address as-is.
 
 ## Versioning and releases
 
@@ -250,7 +252,7 @@ build.bat -Tests -RunTests
 - **BIP86 vector**: internal key → output key → `bc1p5cyxn…kedrcr`; plus direct (`rawtr`-style) address derivation; bech32/bech32m/Base58Check; network, checksum, case and off-curve rejection.
 - **BIP341 official key-path vectors**: all 7 sighashes match, including SIGHASH_ALL/NONE/SINGLE/ANYONECANPAY, plus transaction round-trip.
 - Sweep builder for **both** rules: fee/vsize, 2-input transaction serialization, BIP340 signature verification for every input (BIP86 signatures verify under `Q`; direct signatures verify under `P` and not under `Q`), wrong-mode rejection, key/address mismatch rejection, dust rejection.
-- Spreadsheets: CSV (quotes/newlines/delimiters), XLSX (shared strings), XLS (BIFF8) parsed to identical tables; mixed BIP86/direct import validation counts; the real `keys.xlsx` sample now validates as **113 verified (113 direct P2TR, 0 BIP86, 0 mismatches)**.
+- Spreadsheets: CSV (quotes/newlines/delimiters), XLSX (shared strings), XLS (BIFF8) parsed to identical tables; mixed BIP86/direct import validation counts; the provided workbook (`keys.xlsx` / `recovered_keys.xlsx`) validates every row as **verified direct P2TR (0 BIP86, 0 mismatches, 0 invalid)**.
 - Display formatting: trailing-zero trimming for BTC amounts, grouped amounts, fee rates and durations (`0.001`, `0`, `1.5`, `2`, `1,000`), plus trimmed amounts in Telegram messages.
 - Config/.env parsing (including `DESTINATION_ADDDRESS`), direct-mode persistence, validation bounds, DPAPI round-trip, atomic save, plaintext-secret absence, wrong-key DPAPI failure.
 - `--live`: blockstream.info fee estimate and a read-only UTXO query.
@@ -265,7 +267,7 @@ python tests\e2e\run_e2e.py --bitcoin-bin "C:\path\to\bitcoin-32.1\bin" --no-scr
 
 Required Python packages: `requests`, `pillow`, `pywinauto`. The run creates `tests\e2e_runtime\` (bitcoind data, logs, result.json) and cleans up its processes.
 
-Verified in the latest run (40 assertions, all passed):
+Verified in the latest run (42 assertions, all passed):
 
 The four fixture wallets deliberately mix the supported rules: **w1 direct, w2 BIP86, w3 direct, w4 direct**.
 
@@ -276,13 +278,14 @@ The four fixture wallets deliberately mix the supported rules: **w1 direct, w2 B
 5. **Already-swept addresses remain monitored:** new deposits of `0.0008 BTC` to w1 and `0.00025 BTC` to w2 — both of which were swept in the very first cycle — are detected and swept again without re-importing (`0.00079833 BTC` and `0.00024833 BTC`, 167-sat fee each, new txids, two more notifications). All four wallet rows remain in the list; destination: `0.01498824 BTC` in 6 UTXOs; 6 notifications total.
 6. Stop, close-to-tray (window hidden, process alive), tray **Open**, tray **Exit** (process terminated).
 7. Relaunch: config contains no plaintext keys/token; wallets — including each wallet's derivation mode — and settings are decrypted via DPAPI and loaded; monitoring restarts with a clean cycle and no duplicate notifications.
+8. **Clear wallets:** with monitoring stopped, clicking the outlined **Clear wallets** button and confirming removes all wallets; the empty state returns, the log records “Removed all wallets from the list.”, and relaunching confirms the cleared wallets are not restored. Also checks the default client size is 1020×660.
 
 The tray popup menu (Open/Exit) is exercised through real keyboard input by the script when the desktop session is active; in a disconnected RDP session it falls back to the same window-message restore/exit paths and notes that in its output.
 
 Additional verification performed on the final executable:
 
-- Opened the provided `keys.xlsx` + `.env` in the import mapping dialog: all **113 rows verified** as direct untweaked P2TR (no keys were stored because the mapping dialog was cancelled without importing). See `docs/screenshots/keys-xlsx-verification.png`.
-- Live mainnet read-only monitoring of the sample's addresses was previously used to validate the public API path (113 checked in 9.8 s, 0 errors).
+- Opened the provided workbook (`recovered_keys.xlsx`, 136 rows) + `.env` in the import mapping dialog: **all rows verified** as direct untweaked P2TR (no keys were stored because the mapping dialog was cancelled without importing). See `docs/screenshots/keys-xlsx-verification.png`.
+- Live mainnet read-only monitoring of the sample's addresses was used earlier to validate the public API path (113 checked in 9.8 s, 0 errors).
 - **Send Test Message** through Settings: one real Telegram message was delivered via the configured bot and chat.
 
 ## Project layout
@@ -316,5 +319,5 @@ dist/BtcWalletWatcher.exe   final binary
 - **Fee estimation:** 2-block Esplora estimate, integer-rounded up; exact vsize for the sweep shape. No RBF bumping UI; transactions opt in to RBF.
 - **Pending state:** spent-outpoint tracking lives for the current monitoring run; after a restart the app relies on the API's UTXO view (the previous tx was accepted and is normally reflected immediately).
 - **Testnet4/Signet** use `tb1…` addresses (same HRP) and mempool.space endpoints; no automated sweep E2E was run on those networks.
-- **Concurrency:** balances are fetched sequentially. This keeps public API usage gentle and is fast enough for the provided 113-wallet file (~10 s/cycle); if your interval is shorter than a cycle, cycles run back-to-back.
+- **Concurrency:** balances are fetched sequentially. This keeps public API usage gentle and is fast enough for the provided ~113–136-wallet workbook (~10 s/cycle); if your interval is shorter than a cycle, cycles run back-to-back.
 - **Icons/tray:** closing to tray shows a one-time informational balloon; no auto-start entry is created.
