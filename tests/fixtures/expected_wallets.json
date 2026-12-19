@@ -1,0 +1,87 @@
+{
+  "wallets": [
+    {
+      "name": "w1",
+      "privkey": "1111111111111111111111111111111111111111111111111111111111111111",
+      "address": "bcrt1pfu64hh9hes90w2808n8tjc2ajp5yhddjef0ctx4s7zmsgp6cwx4q344m0j",
+      "mode": "direct",
+      "pubkey_x": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "mainnet_address": "bc1pfu64hh9hes90w2808n8tjc2ajp5yhddjef0ctx4s7zmsgp6cwx4qtyfjq8"
+    },
+    {
+      "name": "w2",
+      "privkey": "2222222222222222222222222222222222222222222222222222222222222222",
+      "address": "bcrt1pvf8l7evgsrnvjsh0e3f8622e0utw2asn0wyt8un8432xshzltqksrvkydk",
+      "mode": "bip86",
+      "pubkey_x": "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+      "mainnet_address": "bc1pvf8l7evgsrnvjsh0e3f8622e0utw2asn0wyt8un8432xshzltqksea2dzr"
+    },
+    {
+      "name": "w3",
+      "privkey": "3333333333333333333333333333333333333333333333333333333333333333",
+      "address": "bcrt1p83e2mk60muy6l98se9xhl6f28p48uux03gwctytrs6aj2dw8kxcsh7r6ua",
+      "mode": "direct",
+      "pubkey_x": "3c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1",
+      "mainnet_address": "bc1p83e2mk60muy6l98se9xhl6f28p48uux03gwctytrs6aj2dw8kxcsd0lnng"
+    },
+    {
+      "name": "w4",
+      "privkey": "6666666666666666666666666666666666666666666666666666666666666666",
+      "address": "bcrt1pt26x38jqpf9pvr8srn2ywvyytf28dr0c237umurnm9j0zz033scq5z0hkx",
+      "mode": "direct",
+      "pubkey_x": "5ab4689e400a4a160cf01cd44730845a54768df8547dcdf073d964f109f18c30",
+      "mainnet_address": "bc1pt26x38jqpf9pvr8srn2ywvyytf28dr0c237umurnm9j0zz033scqwnn7en"
+    }
+  ],
+  "destination_regtest": "bcrt1p0527c9n6a5ca8m6faqysnrjzcj03xtuh4us979zlpaztu46tqksqzzzfts",
+  "destination_regtest_privkey": "9999999999999999999999999999999999999999999999999999999999999999",
+  "destination_testnet": "tb1p0527c9n6a5ca8m6faqysnrjzcj03xtuh4us979zlpaztu46tqksq0mg072",
+  "mismatch_example": {
+    "privkey": "4444444444444444444444444444444444444444444444444444444444444444",
+    "address": "bc1plr5908qjdayaa5ehcxwy7hcur9glqafpvtt2v8c2nc24s4v5899sw7j6yv"
+  },
+  "keys": {
+    "A": {
+      "pubkey_x": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+      "privkey": "1111111111111111111111111111111111111111111111111111111111111111",
+      "program": "2a64b1ee3375f3bb4b367b8cb8384a47f73cf231717f827c6c6fbbf5aecf0c36",
+      "address": "bc1p9fjtrm3nwhemkjek0wxtswz2glmneu33w9lcylrvd7alttk0psmq6cnwza",
+      "direct_address": "bc1pfu64hh9hes90w2808n8tjc2ajp5yhddjef0ctx4s7zmsgp6cwx4qtyfjq8"
+    },
+    "B": {
+      "pubkey_x": "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+      "privkey": "2222222222222222222222222222222222222222222222222222222222222222",
+      "program": "624fff658880e6c942efcc527d29597f16e576137b88b3f267ac54685c5f582d",
+      "address": "bc1pvf8l7evgsrnvjsh0e3f8622e0utw2asn0wyt8un8432xshzltqksea2dzr",
+      "direct_address": "bc1pgekhljh9v0jukzdq6xrshdvqx3yqgctc0xs5jjw0yg597xaw8unsk7sx5v"
+    },
+    "C": {
+      "pubkey_x": "3c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1",
+      "privkey": "3333333333333333333333333333333333333333333333333333333333333333",
+      "program": "f8e8579c126f49ded337c19c4f5f1c1951f0752162d6a61f0a9e15585594394b",
+      "address": "bc1plr5908qjdayaa5ehcxwy7hcur9glqafpvtt2v8c2nc24s4v5899sw7j6yv",
+      "direct_address": "bc1p83e2mk60muy6l98se9xhl6f28p48uux03gwctytrs6aj2dw8kxcsd0lnng"
+    },
+    "D": {
+      "pubkey_x": "2c0b7cf95324a07d05398b240174dc0c2be444d96b159aa6c7f7b1e668680991",
+      "privkey": "4444444444444444444444444444444444444444444444444444444444444444",
+      "program": "26ab48cb677ea2b8d1b74e88d6dc134ea97cfebd1924580b5e89ad60049e8f0b",
+      "address": "bc1py6453jm8063t35dhf6yddhqnf65hel4aryj9sz673xkkqpy73u9sngq038",
+      "direct_address": "bc1p9s9he72nyjs86pfe3vjqzaxups47g3xedv2e4fk877c7v6rgpxgs6uxuzt"
+    },
+    "E": {
+      "pubkey_x": "9ac20335eb38768d2052be1dbbc3c8f6178407458e51e6b4ad22f1d91758895b",
+      "privkey": "5555555555555555555555555555555555555555555555555555555555555555",
+      "program": "0613c993e9da8c764d1e7cc4ffeee28d081e1ee2ebb5c750773eddb39085c081",
+      "address": "bc1pqcfunylfm2x8vng70nz0lmhz35ypu8hzaw6uw5rh8mwm8yy9czqsymlzfl",
+      "direct_address": "bc1pntpqxd0t8pmg6gzjhcwmhs7g7ctcgp693eg7dd9dytcaj96c39dsdlj95k"
+    },
+    "F": {
+      "pubkey_x": "5ab4689e400a4a160cf01cd44730845a54768df8547dcdf073d964f109f18c30",
+      "privkey": "6666666666666666666666666666666666666666666666666666666666666666",
+      "program": "1ac151f73b246a0737011914ef206264247e082f0df115bed5193c508cacbc84",
+      "address": "bc1prtq4raemy34qwdcpry2w7grzvsj8uzp0phc3t0k4ry79pr9vhjzq76m74f",
+      "direct_address": "bc1pt26x38jqpf9pvr8srn2ywvyytf28dr0c237umurnm9j0zz033scqwnn7en"
+    }
+  }
+}

@@ -1,0 +1,444 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <winhttp.h>
+
+#include "api.h"
+
+#include "util.h"
+
+#include "nlohmann/json.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+using nlohmann::json;
+
+namespace {
+
+std::string WinHttpErrorText(DWORD code) {
+    wchar_t* msg = nullptr;
+    HMODULE mod = GetModuleHandleW(L"winhttp.dll");
+    DWORD n = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_FROM_SYSTEM |
+                                 FORMAT_MESSAGE_IGNORE_INSERTS,
+                             mod, code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), (LPWSTR)&msg, 0, nullptr);
+    std::string text;
+    if (n && msg) {
+        text = util::Narrow(std::wstring(msg, n));
+        while (!text.empty() && (text.back() == '\r' || text.back() == '\n' || text.back() == ' ')) text.pop_back();
+        LocalFree(msg);
+    }
+    if (text.empty()) text = "WinHTTP error";
+    return text + " (code " + std::to_string(code) + ")";
+}
+
+bool CrackUrl(const std::string& url, std::wstring& host, std::wstring& requestPath, INTERNET_PORT& port, bool& secure,
+              std::string& err) {
+    std::wstring wurl = util::Widen(url);
+    URL_COMPONENTS uc;
+    std::memset(&uc, 0, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    wchar_t hostBuf[260] = {0};
+    wchar_t pathBuf[4096] = {0};
+    wchar_t extraBuf[4096] = {0};
+    uc.lpszHostName = hostBuf;
+    uc.dwHostNameLength = _countof(hostBuf);
+    uc.lpszUrlPath = pathBuf;
+    uc.dwUrlPathLength = _countof(pathBuf);
+    uc.lpszExtraInfo = extraBuf;
+    uc.dwExtraInfoLength = _countof(extraBuf);
+    if (!WinHttpCrackUrl(wurl.c_str(), (DWORD)wurl.size(), 0, &uc)) {
+        err = "Invalid URL.";
+        return false;
+    }
+    if (uc.nScheme != INTERNET_SCHEME_HTTPS && uc.nScheme != INTERNET_SCHEME_HTTP) {
+        err = "Only http:// and https:// URLs are supported.";
+        return false;
+    }
+    secure = uc.nScheme == INTERNET_SCHEME_HTTPS;
+    host.assign(uc.lpszHostName, uc.dwHostNameLength);
+    port = uc.nPort;
+    requestPath.assign(uc.lpszUrlPath, uc.dwUrlPathLength);
+    if (uc.dwExtraInfoLength) requestPath.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
+    if (requestPath.empty()) requestPath = L"/";
+    return true;
+}
+
+bool IsOkStatus(int status) { return status >= 200 && status < 300; }
+
+std::string ApiStatusError(const char* what, const HttpResponse& resp) {
+    std::string base = std::string(what) + " failed (HTTP " + std::to_string(resp.status) + ")";
+    if (resp.status == 429) base += ": rate limited by the API; try a longer interval or another Esplora endpoint";
+    std::string body = SanitizeForLog(resp.body, 140);
+    if (!body.empty()) base += ": " + body;
+    return base;
+}
+
+}  // namespace
+
+std::string SanitizeForLog(const std::string& text, size_t maxLen) {
+    std::string out;
+    out.reserve(std::min(text.size(), maxLen));
+    bool lastSpace = false;
+    for (unsigned char c : text) {
+        if (c < 0x20 || c == 0x7f) c = ' ';
+        if (c == ' ') {
+            if (lastSpace) continue;
+            lastSpace = true;
+        } else {
+            lastSpace = false;
+        }
+        out.push_back((char)c);
+        if (out.size() >= maxLen) break;
+    }
+    out = util::Trim(out);
+    if (out.size() >= maxLen) out += "...";
+    return out;
+}
+
+HttpClient::HttpClient() {
+    session_ = WinHttpOpen(L"BtcWalletWatcher/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                           WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session_) {
+        session_ = WinHttpOpen(L"BtcWalletWatcher/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                               WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (session_) {
+        WinHttpSetTimeouts((HINTERNET)session_, 6000, 8000, 10000, 15000);
+    }
+}
+
+HttpClient::~HttpClient() {
+    if (session_) WinHttpCloseHandle((HINTERNET)session_);
+}
+
+bool HttpClient::Request(const std::string& method, const std::string& url, const std::string& body,
+                         const std::wstring& contentType, HttpResponse& resp, std::string& err) {
+    resp = HttpResponse();
+    if (!session_) {
+        err = "Could not initialize WinHTTP.";
+        return false;
+    }
+    if (url.size() > 4000) {
+        err = "URL is too long.";
+        return false;
+    }
+    std::wstring host, path;
+    INTERNET_PORT port = 0;
+    bool secure = false;
+    if (!CrackUrl(url, host, path, port, secure, err)) return false;
+
+    HINTERNET conn = WinHttpConnect((HINTERNET)session_, host.c_str(), port, 0);
+    if (!conn) {
+        err = "Network error: " + WinHttpErrorText(GetLastError());
+        return false;
+    }
+    std::wstring wmethod(method.begin(), method.end());
+    HINTERNET req = WinHttpOpenRequest(conn, wmethod.c_str(), path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                       WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0);
+    if (!req) {
+        err = "Network error: " + WinHttpErrorText(GetLastError());
+        WinHttpCloseHandle(conn);
+        return false;
+    }
+    bool ok = false;
+    do {
+        std::wstring headers = L"Accept: application/json\r\nUser-Agent: BtcWalletWatcher/1.0\r\n";
+        if (!contentType.empty()) headers += L"Content-Type: " + contentType + L"\r\n";
+        if (!WinHttpAddRequestHeaders(req, headers.c_str(), (DWORD)-1L,
+                                      WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE)) {
+            err = "Network error: " + WinHttpErrorText(GetLastError());
+            break;
+        }
+        BOOL sent;
+        if (method == "POST") {
+            sent = WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, (LPVOID)(body.empty() ? "" : body.data()),
+                                      (DWORD)body.size(), (DWORD)body.size(), 0);
+        } else {
+            sent = WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+        }
+        if (!sent) {
+            err = "Network error: " + WinHttpErrorText(GetLastError());
+            break;
+        }
+        if (!WinHttpReceiveResponse(req, nullptr)) {
+            err = "Network error: " + WinHttpErrorText(GetLastError());
+            break;
+        }
+        DWORD status = 0, statusLen = sizeof(status);
+        if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                                 &status, &statusLen, WINHTTP_NO_HEADER_INDEX)) {
+            err = "Network error: " + WinHttpErrorText(GetLastError());
+            break;
+        }
+        resp.status = (int)status;
+        std::string data;
+        const size_t kMaxResponse = 32u * 1024u * 1024u;
+        for (;;) {
+            DWORD avail = 0;
+            if (!WinHttpQueryDataAvailable(req, &avail)) {
+                err = "Network error: " + WinHttpErrorText(GetLastError());
+                break;
+            }
+            if (avail == 0) {
+                ok = true;
+                break;
+            }
+            char buf[16384];
+            DWORD want = std::min<DWORD>(avail, sizeof(buf));
+            DWORD got = 0;
+            if (!WinHttpReadData(req, buf, want, &got)) {
+                err = "Network error: " + WinHttpErrorText(GetLastError());
+                break;
+            }
+            if (got == 0) {
+                ok = true;
+                break;
+            }
+            if (data.size() + got > kMaxResponse) {
+                err = "Response from server is too large.";
+                break;
+            }
+            data.append(buf, got);
+        }
+        resp.body = std::move(data);
+    } while (false);
+    WinHttpCloseHandle(req);
+    WinHttpCloseHandle(conn);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Esplora
+// ---------------------------------------------------------------------------
+EsploraClient::EsploraClient(const AppConfig& cfg) {
+    std::string err;
+    std::string primary;
+    if (!NormalizeApiUrl(cfg.apiUrl, cfg.network, primary, err)) {
+        baseUrl_ = bitcoin::DefaultApiUrl(cfg.network);
+        initError_ = err;
+        return;
+    }
+    bases_.push_back(primary);
+    // For the default mainnet endpoint, transparently fall back to mempool.space if
+    // blockstream.info is unreachable or rate-limits. Custom endpoints are used as-is.
+    if (util::Trim(cfg.apiUrl).empty() && cfg.network == bitcoin::Network::Mainnet) {
+        bases_.push_back("https://mempool.space/api");
+    }
+    activeIndex_ = 0;
+    baseUrl_ = primary;
+}
+
+bool EsploraClient::GetWithFallback(const std::string& path, const char* what, HttpResponse& resp, std::string& err) {
+    err.clear();
+    if (!bases_.empty()) {
+        std::string lastErr;
+        for (size_t n = 0; n < bases_.size(); ++n) {
+            size_t idx = (activeIndex_ + n) % bases_.size();
+            HttpResponse attempt;
+            std::string terr;
+            if (http_.Request("GET", bases_[idx] + path, "", L"", attempt, terr)) {
+                if (IsOkStatus(attempt.status)) {
+                    activeIndex_ = idx;
+                    baseUrl_ = bases_[idx];
+                    resp = std::move(attempt);
+                    return true;
+                }
+                lastErr = ApiStatusError(what, attempt);
+                // Only fail over on rate limiting or server errors; client errors (e.g. 400) are final.
+                if (attempt.status != 429 && attempt.status < 500) {
+                    err = lastErr;
+                    return false;
+                }
+            } else {
+                lastErr = "Could not reach Bitcoin API: " + terr;
+            }
+        }
+        err = lastErr.empty() ? std::string("Bitcoin API request failed.") : lastErr;
+        return false;
+    }
+    err = initError_.empty() ? "Bitcoin API is not configured." : initError_;
+    return false;
+}
+
+bool EsploraClient::GetUtxos(const std::string& address, std::vector<bitcoin::Utxo>& out, std::string& err) {
+    out.clear();
+    (void)address;
+    // Address is passed through unchanged; validated bech32 addresses contain only URL-safe characters.
+    HttpResponse resp;
+    if (!GetWithFallback("/address/" + address + "/utxo", "Balance check", resp, err)) return false;
+    json arr = json::parse(resp.body, nullptr, false);
+    if (arr.is_discarded() || !arr.is_array()) {
+        err = "Bitcoin API returned an unexpected UTXO response.";
+        return false;
+    }
+    std::vector<bitcoin::Utxo> utxos;
+    for (const auto& item : arr) {
+        if (!item.is_object()) continue;
+        if (!item.contains("txid") || !item["txid"].is_string() || !item.contains("vout") ||
+            !item["vout"].is_number_integer() || !item.contains("value") || !item["value"].is_number_integer())
+            continue;
+        bitcoin::Utxo u;
+        u.txid = item["txid"].get<std::string>();
+        int64_t vout = item["vout"].get<int64_t>();
+        int64_t value = item["value"].get<int64_t>();
+        if (u.txid.size() != 64 || !util::IsHex(u.txid) || vout < 0 || vout > 0xffffffffLL || value <= 0 ||
+            value > 2100000000000000LL)
+            continue;
+        u.vout = (uint32_t)vout;
+        u.value = value;
+        utxos.push_back(std::move(u));
+    }
+    std::sort(utxos.begin(), utxos.end(), [](const bitcoin::Utxo& a, const bitcoin::Utxo& b) {
+        if (a.txid != b.txid) return a.txid < b.txid;
+        return a.vout < b.vout;
+    });
+    out = std::move(utxos);
+    return true;
+}
+
+bool EsploraClient::GetFeeRate(double& outSatVb, std::string& err) {
+    outSatVb = 0;
+    HttpResponse resp;
+    if (!GetWithFallback("/fee-estimates", "Fee estimate", resp, err)) return false;
+    json j = json::parse(resp.body, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) {
+        err = "Bitcoin API returned an unexpected fee-estimate response.";
+        return false;
+    }
+    const char* preferred[] = {"2", "3", "1", "4", "6", "10", "20"};
+    bool found = false;
+    double rate = 0.0;
+    for (const char* key : preferred) {
+        if (j.contains(key) && j[key].is_number()) {
+            double v = j[key].get<double>();
+            if (std::isfinite(v) && v > 0) {
+                rate = v;
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found) {
+        double best = 0;
+        for (auto it = j.begin(); it != j.end(); ++it) {
+            if (!it.value().is_number()) continue;
+            double v = it.value().get<double>();
+            if (!std::isfinite(v) || v <= 0) continue;
+            if (!found || v < best) {
+                best = v;
+                found = true;
+            }
+        }
+        rate = best;
+    }
+    if (!found) {
+        err = "Bitcoin API did not return a usable fee estimate.";
+        return false;
+    }
+    outSatVb = rate;
+    return true;
+}
+
+bool EsploraClient::Broadcast(const std::string& rawTxHex, std::string& outTxid, std::string& err) {
+    outTxid.clear();
+    if (bases_.empty()) {
+        err = initError_.empty() ? "Bitcoin API is not configured." : initError_;
+        return false;
+    }
+    HttpResponse resp;
+    if (!http_.Request("POST", baseUrl_ + "/tx", rawTxHex, L"text/plain", resp, err)) {
+        err = "Could not reach Bitcoin API to broadcast: " + err;
+        return false;
+    }
+    if (resp.status != 200 && resp.status != 201) {
+        err = ApiStatusError("Broadcast", resp);
+        return false;
+    }
+    std::string txid = util::Trim(resp.body);
+    if (txid.size() != 64 || !util::IsHex(txid)) {
+        err = "Bitcoin API returned an unexpected broadcast response.";
+        return false;
+    }
+    outTxid = util::ToLower(txid);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Telegram
+// ---------------------------------------------------------------------------
+std::string TelegramClient::ApiBase() {
+    std::wstring env = util::GetEnvWide(L"BTCWW_TELEGRAM_API_BASE");
+    if (!env.empty()) {
+        std::string base = util::Trim(util::Narrow(env));
+        while (!base.empty() && base.back() == '/') base.pop_back();
+        if (util::StartsWith(base, "https://") || util::StartsWith(base, "http://")) return base;
+    }
+    return "https://api.telegram.org";
+}
+
+bool TelegramClient::GetMe(const std::string& token, std::string& outUsername, std::string& err) {
+    outUsername.clear();
+    if (!IsValidTelegramToken(token)) {
+        err = "Telegram bot token format is invalid.";
+        return false;
+    }
+    HttpClient http;
+    HttpResponse resp;
+    std::string url = ApiBase() + "/bot" + util::Trim(token) + "/getMe";
+    if (!http.Request("GET", url, "", L"", resp, err)) {
+        err = "Could not reach Telegram: " + err;
+        return false;
+    }
+    json j = json::parse(resp.body, nullptr, false);
+    if (!j.is_discarded() && j.is_object() && j.value("ok", false) && j.contains("result") && j["result"].is_object()) {
+        outUsername = j["result"].value("username", std::string());
+        return true;
+    }
+    std::string desc = (!j.is_discarded() && j.is_object()) ? j.value("description", std::string()) : "";
+    err = "Telegram rejected the bot token (HTTP " + std::to_string(resp.status) + ")";
+    if (!desc.empty()) err += ": " + SanitizeForLog(desc, 120);
+    return false;
+}
+
+bool TelegramClient::SendText(const AppConfig& cfg, const std::string& text, std::string& err) {
+    std::string token = util::Trim(cfg.telegramToken);
+    std::string chat = util::Trim(cfg.telegramChatId);
+    if (token.empty() || chat.empty()) {
+        err = "Telegram is not configured (bot token and chat ID are required).";
+        return false;
+    }
+    if (!IsValidTelegramToken(token)) {
+        err = "Telegram bot token format is invalid.";
+        return false;
+    }
+    if (!IsValidTelegramChatId(chat)) {
+        err = "Telegram chat ID format is invalid.";
+        return false;
+    }
+    json body;
+    body["chat_id"] = chat;
+    body["text"] = text.size() > 4000 ? text.substr(0, 4000) : text;
+    body["disable_web_page_preview"] = true;
+    HttpClient http;
+    HttpResponse resp;
+    std::string url = ApiBase() + "/bot" + token + "/sendMessage";
+    if (!http.Request("POST", url, body.dump(), L"application/json", resp, err)) {
+        err = "Could not reach Telegram: " + err;
+        return false;
+    }
+    json j = json::parse(resp.body, nullptr, false);
+    if (!j.is_discarded() && j.is_object() && j.value("ok", false)) return true;
+    std::string desc = (!j.is_discarded() && j.is_object()) ? j.value("description", std::string()) : "";
+    err = "Telegram API error (HTTP " + std::to_string(resp.status) + ")";
+    if (!desc.empty()) err += ": " + SanitizeForLog(desc, 160);
+    return false;
+}
+
+bool TelegramClient::SendTestMessage(const AppConfig& cfg, std::string& err) {
+    std::string text = "Bitcoin Wallet Watcher: test notification successful.\nTime: " +
+                       util::FormatUtcTime(util::NowUnixSeconds(), "%Y-%m-%d %H:%M:%S UTC") +
+                       "\nSweep alerts will appear in this chat.";
+    return SendText(cfg, text, err);
+}

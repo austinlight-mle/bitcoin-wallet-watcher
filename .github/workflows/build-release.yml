@@ -1,0 +1,90 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-latest
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build, test and publish Windows executable
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build and run core tests (MSVC x64)
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -Clean -Tests -RunTests
+
+      - name: Prepare release files and checksum
+        shell: pwsh
+        run: |
+          $exe = "dist\BtcWalletWatcher.exe"
+          if (-not (Test-Path $exe)) { throw "Build did not produce $exe" }
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
+          "$hash  BtcWalletWatcher.exe" | Set-Content -Encoding ascii -NoNewline "dist\BtcWalletWatcher.exe.sha256"
+          Copy-Item README.md "dist\README.md"
+          Get-ChildItem dist | Format-Table Name, Length
+          Get-Content "dist\BtcWalletWatcher.exe.sha256"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BtcWalletWatcher-win64
+          path: |
+            dist/BtcWalletWatcher.exe
+            dist/BtcWalletWatcher.exe.sha256
+            dist/README.md
+          if-no-files-found: error
+
+      - name: Publish or update the "latest" GitHub release
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256="$(cut -d' ' -f1 dist/BtcWalletWatcher.exe.sha256)"
+          cat > release-notes.md <<EOF
+          ## Bitcoin Wallet Watcher - latest build from \`main\`
+
+          - Commit: [\`${GITHUB_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})
+          - Workflow run: [#${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})
+          - Built on \`${RUNNER_OS}\` with MSVC x64 (static CRT)
+          - Core tests: **passed** (\`build.ps1 -Tests -RunTests\`)
+
+          ### Download
+          - \`BtcWalletWatcher.exe\` - Windows x64 executable, no installer or runtime needed
+          - \`BtcWalletWatcher.exe.sha256\` - SHA-256 checksum
+
+          \`\`\`
+          ${sha256}  BtcWalletWatcher.exe
+          \`\`\`
+
+          Direct download: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest/download/BtcWalletWatcher.exe
+
+          See the repository README for setup, settings, security notes and source-wallet derivation rules.
+          EOF
+
+          if gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Updating existing 'latest' release assets..."
+            gh release upload latest dist/BtcWalletWatcher.exe dist/BtcWalletWatcher.exe.sha256 \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit latest --repo "$GITHUB_REPOSITORY" \
+              --title "Latest build (main)" --notes-file release-notes.md --latest
+          else
+            echo "Creating 'latest' release..."
+            gh release create latest dist/BtcWalletWatcher.exe dist/BtcWalletWatcher.exe.sha256 \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Latest build (main)" --notes-file release-notes.md --latest
+          fi
+          echo "Release URL: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest"

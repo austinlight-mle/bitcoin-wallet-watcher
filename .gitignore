@@ -1,0 +1,14 @@
+# Build output and local test artifacts
+/build/
+/dist/
+/tests/e2e_runtime/
+*.log
+*.pid
+
+# Never commit real wallet files or credentials
+/.env
+/keys.xlsx
+
+# Python caches
+__pycache__/
+*.pyc
