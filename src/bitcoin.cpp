@@ -11,7 +11,7 @@ namespace bitcoin {
 
 namespace {
 const NetworkInfo kNetworks[] = {
-    {Network::Mainnet, "mainnet", "Mainnet", "bc", "https://blockstream.info/api"},
+    {Network::Mainnet, "mainnet", "Mainnet", "bc", "https://mempool.space/api"},
     {Network::Testnet4, "testnet4", "Testnet4", "tb", "https://mempool.space/testnet4/api"},
     {Network::Signet, "signet", "Signet", "tb", "https://mempool.space/signet/api"},
     {Network::Regtest, "regtest", "Regtest", "bcrt", "http://127.0.0.1:3000"},

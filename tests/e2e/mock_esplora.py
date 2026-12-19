@@ -10,6 +10,7 @@ import os
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
@@ -103,7 +104,7 @@ def main():
 
         def do_GET(self):
             path = self.path.split('?')[0]
-            limited, retry_after = rate_limit_hit()
+            limited, retry_after = (False, 0) if path.startswith('/batch') else rate_limit_hit()
             if limited:
                 log({'method': 'GET', 'path': path, 'event': 'rate_limited', 'retry_after': retry_after})
                 body = b'rate limited (mock)'
@@ -116,6 +117,19 @@ def main():
                 return
             log({'method': 'GET', 'path': self.path})
             try:
+                if path == '/batch/balance':
+                    # Batch balance endpoint used by BlockchainInfoClient when BTCWW_BATCH_API_BASE is set.
+                    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    active = qs.get('active', [''])[0]
+                    addrs = [a for a in active.split('|') if a]
+                    result = {}
+                    for a in addrs:
+                        res = rpc.call('scantxoutset', ['start', [f'addr({a})']])
+                        sats = int(round(float(res.get('total_amount', 0)) * 1e8))
+                        result[a] = {'final_balance': sats, 'n_tx': 0, 'total_received': sats}
+                    log({'event': 'batch', 'count': len(addrs)})
+                    self.send_json(200, result)
+                    return
                 if path.startswith('/address/') and path.endswith('/utxo'):
                     addr = path[len('/address/'):-len('/utxo')]
                     res = rpc.call('scantxoutset', ['start', [f'addr({addr})']])

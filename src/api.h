@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct HttpResponse {
@@ -53,6 +54,19 @@ private:
     std::string baseUrl_;
     std::string initError_;
     HttpClient http_;
+};
+
+// Mainnet batch balance polling (blockchain.info /balance?active=a|b|...).
+// Keeps roughly one request per 60 wallets (URL-limited chunks) instead of one
+// request per wallet, avoiding per-IP hourly limits on free Esplora endpoints.
+// Only balances are fetched here; UTXOs, fee estimates and broadcasts stay on Esplora.
+class BlockchainInfoClient {
+public:
+    static std::string ApiBase();
+    static bool HasOverride();  // true when BTCWW_BATCH_API_BASE is set (used by tests)
+    static bool ParseBalances(const std::string& jsonBody, std::unordered_map<std::string, int64_t>& out);
+    static bool GetBalances(const std::vector<std::string>& addresses, std::unordered_map<std::string, int64_t>& out,
+                            std::string& err, EsploraResultInfo* info = nullptr);
 };
 
 class TelegramClient {

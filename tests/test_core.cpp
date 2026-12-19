@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 using nlohmann::json;
@@ -498,7 +499,7 @@ static void TestConfigAndDpapi() {
     // Invalid URL / Telegram / interval validation.
     AppConfig c;
     std::string u;
-    CHECK(NormalizeApiUrl("", bitcoin::Network::Mainnet, u, err) && u == "https://blockstream.info/api");
+    CHECK(NormalizeApiUrl("", bitcoin::Network::Mainnet, u, err) && u == "https://mempool.space/api");
     CHECK(NormalizeApiUrl("https://mempool.space/api/", bitcoin::Network::Mainnet, u, err) && u == "https://mempool.space/api");
     CHECK(NormalizeApiUrl("https://blockstream.info/api/", bitcoin::Network::Mainnet, u, err) && u == "https://blockstream.info/api");
     CHECK(!NormalizeApiUrl("http://mempool.space/api", bitcoin::Network::Mainnet, u, err));
@@ -680,6 +681,17 @@ static void TestEngineHelpers() {
     CHECK(trimmed.find("Amount: 0.001 BTC\n") != std::string::npos);
     CHECK(trimmed.find("Network fee: 0.000002 BTC\n") != std::string::npos);
     CHECK(trimmed.find("0.001000") == std::string::npos);
+
+    // Batch balance response parsing (blockchain.info style).
+    std::unordered_map<std::string, int64_t> batch;
+    CHECK(BlockchainInfoClient::ParseBalances(
+        R"({"bc1pabc":{"final_balance":12345,"n_tx":2,"total_received":20000},"bc1pdef":{"final_balance":0}})", batch));
+    CHECK_EQ(batch.size(), (size_t)2);
+    CHECK_EQ(batch["bc1pabc"], (int64_t)12345);
+    CHECK_EQ(batch["bc1pdef"], (int64_t)0);
+    CHECK(!BlockchainInfoClient::ParseBalances("not json", batch));
+    CHECK(!BlockchainInfoClient::ParseBalances("[]", batch));
+    CHECK(BlockchainInfoClient::ParseBalances("{}", batch) && batch.empty());
 }
 
 static void TestLiveApi() {
@@ -696,6 +708,45 @@ static void TestLiveApi() {
     ok = api.GetUtxos("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", utxos, err);
     CHECK_MSG(ok, err);
     std::cout << "  BIP173 example address UTXOs: " << utxos.size() << "\n";
+    // Mainnet batch balance polling (one request for several addresses).
+    std::vector<std::string> batchAddrs = {
+        "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+        "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr",
+        "bc1p9fjtrm3nwhemkjek0wxtswz2glmneu33w9lcylrvd7alttk0psmq6cnwza",
+    };
+    std::unordered_map<std::string, int64_t> batchBalances;
+    EsploraResultInfo batchInfo;
+    std::string batchErr;
+    bool batchOk = BlockchainInfoClient::GetBalances(batchAddrs, batchBalances, batchErr, &batchInfo);
+    CHECK_MSG(batchOk, "batch balances: " + batchErr);
+    CHECK(batchBalances.count(batchAddrs[0]) == 1);
+    std::cout << "  batch balance API returned " << batchBalances.size() << " of " << batchAddrs.size() << " addresses\n";
+    // Full-size batch request using every address in the provided workbook (long URL / chunking).
+    std::wstring wbPath = util::JoinPath(RootDir(), L"recovered_keys.xlsx");
+    if (!util::FileExists(wbPath)) wbPath = util::JoinPath(RootDir(), L"keys.xlsx");
+    if (util::FileExists(wbPath)) {
+        spreadsheet::Table wbTable;
+        std::string werr;
+        if (spreadsheet::LoadTable(wbPath, wbTable, werr)) {
+            int ac = importer::AutoDetectAddressColumn(wbTable.headers);
+            std::vector<std::string> all;
+            if (ac >= 0) {
+                for (const auto& row : wbTable.rows) {
+                    if (ac < (int)row.size() && !row[ac].empty()) all.push_back(row[ac]);
+                }
+            }
+            if (!all.empty()) {
+                std::unordered_map<std::string, int64_t> wbBalances;
+                EsploraResultInfo wbInfo;
+                std::string wbErr;
+                bool wbOk = BlockchainInfoClient::GetBalances(all, wbBalances, wbErr, &wbInfo);
+                CHECK_MSG(wbOk, "workbook batch balances: " + wbErr);
+                CHECK_EQ(wbBalances.size(), all.size());
+                std::cout << "  workbook batch: " << wbBalances.size() << " of " << all.size()
+                          << " balances fetched via batch API\n";
+            }
+        }
+    }
     // Invalid address should still yield an API error rather than crashing.
     EsploraClient api2(cfg);
     std::string badErr;

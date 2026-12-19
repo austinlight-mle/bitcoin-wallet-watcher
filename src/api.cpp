@@ -11,10 +11,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <thread>
 
 using nlohmann::json;
 
@@ -43,7 +45,7 @@ bool CrackUrl(const std::string& url, std::wstring& host, std::wstring& requestP
     std::memset(&uc, 0, sizeof(uc));
     uc.dwStructSize = sizeof(uc);
     wchar_t hostBuf[260] = {0};
-    wchar_t pathBuf[4096] = {0};
+    wchar_t pathBuf[16384] = {0};
     wchar_t extraBuf[4096] = {0};
     uc.lpszHostName = hostBuf;
     uc.dwHostNameLength = _countof(hostBuf);
@@ -179,7 +181,7 @@ bool HttpClient::Request(const std::string& method, const std::string& url, cons
         err = "Could not initialize WinHTTP.";
         return false;
     }
-    if (url.size() > 4000) {
+    if (url.size() > 16000) {
         err = "URL is too long.";
         return false;
     }
@@ -287,14 +289,15 @@ EsploraClient::EsploraClient(const AppConfig& cfg) {
         initError_ = err;
         return;
     }
-    bases_.push_back(primary);
-    // For the default mainnet endpoint, transparently fall back to mempool.space if
-    // blockstream.info is unreachable or rate-limits. Custom endpoints are used as-is.
+    // Default mainnet uses a short list of Esplora-compatible providers. Custom URLs
+    // are used exclusively as configured.
     if (util::Trim(cfg.apiUrl).empty() && cfg.network == bitcoin::Network::Mainnet) {
-        bases_.push_back("https://mempool.space/api");
+        bases_ = {"https://mempool.space/api", "https://blockstream.info/api", "https://mempool.emzy.de/api"};
+    } else {
+        bases_.push_back(primary);
     }
     activeIndex_ = 0;
-    baseUrl_ = primary;
+    baseUrl_ = bases_[0];
 }
 
 bool EsploraClient::GetWithFallback(const std::string& path, const char* what, HttpResponse& resp, std::string& err,
@@ -432,21 +435,144 @@ bool EsploraClient::Broadcast(const std::string& rawTxHex, std::string& outTxid,
         err = initError_.empty() ? "Bitcoin API is not configured." : initError_;
         return false;
     }
-    HttpResponse resp;
-    if (!http_.Request("POST", baseUrl_ + "/tx", rawTxHex, L"text/plain", resp, err)) {
-        err = "Could not reach Bitcoin API to broadcast: " + err;
-        return false;
+    // Compute the expected txid locally so an "already in mempool/chain" answer from a
+    // fallback provider can be treated as success (broadcasting the same raw tx twice is idempotent).
+    std::string localTxid;
+    {
+        std::vector<uint8_t> raw;
+        bitcoin::Transaction parsed;
+        std::string perr;
+        if (util::HexDecode(rawTxHex, raw) && bitcoin::ParseTransaction(raw, parsed, perr))
+            localTxid = bitcoin::ComputeTxidHex(parsed);
     }
-    if (resp.status != 200 && resp.status != 201) {
-        err = ApiStatusError("Broadcast", resp);
-        return false;
+    std::string lastErr;
+    for (size_t n = 0; n < bases_.size(); ++n) {
+        size_t idx = (activeIndex_ + n) % bases_.size();
+        HttpResponse resp;
+        std::string terr;
+        if (!http_.Request("POST", bases_[idx] + "/tx", rawTxHex, L"text/plain", resp, terr)) {
+            lastErr = "Could not reach Bitcoin API to broadcast: " + terr;
+            continue;
+        }
+        if (resp.status == 200 || resp.status == 201) {
+            std::string txid = util::Trim(resp.body);
+            if (txid.size() == 64 && util::IsHex(txid)) {
+                activeIndex_ = idx;
+                baseUrl_ = bases_[idx];
+                outTxid = util::ToLower(txid);
+                return true;
+            }
+            lastErr = "Bitcoin API returned an unexpected broadcast response.";
+            continue;
+        }
+        std::string bodyLower = util::ToLower(resp.body);
+        if ((resp.status == 400 || resp.status == 409 || resp.status == 500) && !localTxid.empty() &&
+            bodyLower.find("already") != std::string::npos) {
+            activeIndex_ = idx;
+            baseUrl_ = bases_[idx];
+            outTxid = localTxid;
+            return true;
+        }
+        lastErr = ApiStatusError("Broadcast", resp);
+        // A 4xx other than 429 means the transaction itself was rejected; do not retry elsewhere.
+        if (resp.status != 429 && resp.status < 500) {
+            err = lastErr;
+            return false;
+        }
     }
-    std::string txid = util::Trim(resp.body);
-    if (txid.size() != 64 || !util::IsHex(txid)) {
-        err = "Bitcoin API returned an unexpected broadcast response.";
-        return false;
+    err = lastErr.empty() ? std::string("Broadcast failed.") : lastErr;
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Batch balances (blockchain.info)
+// ---------------------------------------------------------------------------
+namespace {
+const char* kBatchBaseDefault = "https://blockchain.info";
+}
+
+bool BlockchainInfoClient::HasOverride() {
+    std::string base = ApiBase();
+    return base != kBatchBaseDefault;
+}
+
+std::string BlockchainInfoClient::ApiBase() {
+    std::wstring env = util::GetEnvWide(L"BTCWW_BATCH_API_BASE");
+    if (!env.empty()) {
+        std::string base = util::Trim(util::Narrow(env));
+        while (!base.empty() && base.back() == '/') base.pop_back();
+        if (util::StartsWith(base, "https://") || util::StartsWith(base, "http://")) return base;
     }
-    outTxid = util::ToLower(txid);
+    return kBatchBaseDefault;
+}
+
+bool BlockchainInfoClient::ParseBalances(const std::string& jsonBody, std::unordered_map<std::string, int64_t>& out) {
+    out.clear();
+    json j = json::parse(jsonBody, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        if (!it.value().is_object()) continue;
+        const auto& v = it.value();
+        if (!v.contains("final_balance") || !v["final_balance"].is_number_integer()) continue;
+        int64_t bal = v["final_balance"].get<int64_t>();
+        if (bal < 0 || bal > 2100000000000000LL) continue;
+        out[it.key()] = bal;
+    }
+    return true;
+}
+
+bool BlockchainInfoClient::GetBalances(const std::vector<std::string>& addresses,
+                                       std::unordered_map<std::string, int64_t>& out, std::string& err,
+                                       EsploraResultInfo* info) {
+    out.clear();
+    err.clear();
+    if (info) *info = EsploraResultInfo();
+    if (addresses.empty()) return true;
+    const std::string base = ApiBase() + "/balance?active=";
+    // WinHTTP rejects very long request targets, so keep each batch URL under 4 KB
+    // (about 60 bech32 addresses per request; 136 wallets become 3 paced requests).
+    const size_t kMaxUrlBytes = 4000;
+    HttpClient http;
+    size_t i = 0;
+    while (i < addresses.size()) {
+        std::string url = base;
+        size_t chunkStart = i;
+        while (i < addresses.size()) {
+            std::string add = (i > chunkStart ? "%7C" : "") + addresses[i];
+            if (i > chunkStart && url.size() + add.size() > kMaxUrlBytes) break;
+            url += add;
+            ++i;
+        }
+        if (i == chunkStart) {
+            err = "Wallet address is too long for a batch balance request.";
+            return false;
+        }
+        HttpResponse resp;
+        std::string terr;
+        if (!http.Request("GET", url, "", L"", resp, terr)) {
+            err = "Could not reach batch balance API: " + terr;
+            return false;
+        }
+        if (resp.status == 429) {
+            if (info) {
+                info->rateLimited = true;
+                info->retryAfterSeconds = (int)resp.retryAfterSeconds;
+            }
+            err = ApiStatusError("Batch balance", resp);
+            return false;
+        }
+        if (!IsOkStatus(resp.status)) {
+            err = ApiStatusError("Batch balance", resp);
+            return false;
+        }
+        std::unordered_map<std::string, int64_t> part;
+        if (!ParseBalances(resp.body, part)) {
+            err = "Batch balance API returned an unexpected response.";
+            return false;
+        }
+        for (const auto& kv : part) out[kv.first] = kv.second;
+        if (i < addresses.size()) std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
     return true;
 }
 

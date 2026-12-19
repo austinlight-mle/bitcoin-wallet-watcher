@@ -95,25 +95,28 @@ Time: 2026-12-19 01:42:16 UTC
 
 ### Bitcoin API: decision and defaults
 
-**Do I need to provide an RPC URL? No.** Leave **Bitcoin API URL** blank and the app uses free public Esplora REST endpoints with no account or API key. It needs only three HTTP endpoints — `/address/{addr}/utxo`, `/fee-estimates`, `POST /tx` — and never talks to Bitcoin Core JSON-RPC directly. Only set the field if you want a different Esplora-compatible provider or your own node behind electrs/Esplora (for example `http://127.0.0.1:3000` for regtest); a raw `bitcoin.conf` RPC URL such as `http://127.0.0.1:8332` is not an Esplora API and will not work.
+**Do I need to provide an RPC URL? No.** Leave **Bitcoin API URL** blank and the app uses free public endpoints with no account or API key: Esplora-compatible REST for UTXOs, fees and broadcasts, plus a mainnet batch balance endpoint. It needs only `/balance?active=…` (batch balances), `/address/{addr}/utxo`, `/fee-estimates` and `POST /tx` — and never talks to Bitcoin Core JSON-RPC directly. Only set the field if you want a different Esplora-compatible provider or your own node behind electrs/Esplora (for example `http://127.0.0.1:3000` for regtest); a raw `bitcoin.conf` RPC URL such as `http://127.0.0.1:8332` is not an Esplora API and will not work.
 
 | Network | Default API | Fallback |
 |---|---|---|
-| Mainnet | `https://blockstream.info/api` | `https://mempool.space/api` automatically on network errors, HTTP 429 or 5xx for reads (broadcasts are never re-sent across providers) |
+| Mainnet | `https://mempool.space/api` | `https://blockstream.info/api`, then `https://mempool.emzy.de/api`, on network errors, HTTP 429 or 5xx (broadcasts also try each provider; a duplicate broadcast is idempotent) |
 | Testnet4 | `https://mempool.space/testnet4/api` | none |
 | Signet | `https://mempool.space/signet/api` | none |
 | Regtest | `http://127.0.0.1:3000` (override for your Esplora/electrs) | none |
 
-Mempool.space's public endpoint rate-limited this machine after ~21 rapid requests, which is why **blockstream.info is the mainnet default**. Free endpoints still throttle heavy use, so the engine also paces requests and backs off on HTTP 429.
+On **mainnet with the default (blank) API URL**, wallet balances are additionally fetched through a **batch balance API** (`https://blockchain.info/balance?active=addr1|addr2|…`): one request covers up to ~60 bech32 addresses, so 136 wallets take 3 short HTTPS requests instead of 136. Esplora is then contacted only for wallets whose batched balance is above the threshold (to fetch their exact UTXOs), for fee estimates, and for broadcasts. This was added after blockstream.info's unauthenticated limit was found to be **700 requests/hour per IP** (and mempool.space throttles rapid bursts), which made 136 per-wallet requests fail persistently with HTTP 429. Setting a custom **Bitcoin API URL** disables the batch service and uses only your endpoint.
+
+If the batch service is unavailable or returns 429, the engine logs one warning, pauses the batch path for 30–600 s (honoring `Retry-After` when present), and falls back to the paced per-wallet Esplora checks below.
 
 ### Rate limits, request pacing and HTTP 429 handling
 
-- **Pacing:** wallet balance requests are spaced by `clamp(0.6 × interval / wallet count, 0.4 s, 1.5 s)` (fee-estimate requests are paced too). Examples: 4 wallets at a 5 s interval → one request every 0.75 s; 136 wallets at a 30 s interval → one request every 0.4 s, so a full cycle takes about 54 s and cycles run back-to-back while respecting the API limit. The startup log shows the pacing and expected cycle time (`API pacing: one request every …`).
+- **Batch balances first (mainnet default):** balances are fetched in chunks of up to ~60 addresses from the batch API; 136 wallets → 3 requests, ~0.3 s apart (about 0.6–1 s per cycle). Only above-threshold wallets, fee estimates and broadcasts use Esplora. The startup log shows `Balance polling: batch API for wallet balances; Esplora only for above-threshold UTXOs, fee estimates and broadcasts.`
+- **Pacing (per-wallet Esplora mode):** when the batch fast path is unavailable/disabled, balance requests (and fee estimates) are spaced by `clamp(0.6 × interval / wallet count, 0.4 s, 1.5 s)`. Examples: 4 wallets at a 5 s interval → one request every 0.75 s; 136 wallets at a 30 s interval → one request every 0.4 s (about 54 s per full cycle; cycles run back-to-back). The startup log shows `API pacing: one request every …`.
 - **On HTTP 429:** the API client parses `Retry-After` (delta-seconds or HTTP-date; `X-RateLimit-Reset`/`RateLimit-Reset` as fallbacks). The engine logs a warning such as `API rate limit (HTTP 429) while checking balance of … Pausing 4s (Retry-After: 4s) and slowing wallet checks to one every 1.5s.`, pauses for `max(2 s, 2 × spacing, Retry-After)` (capped at 300 s), doubles the spacing (up to 10 s) and retries the **same** wallet, up to 3 retries (4 attempts). A transient 429 is therefore **not** recorded as a wallet error.
 - **If the limit persists:** after the retries are exhausted the wallet is marked `Error`, the rest of that cycle is skipped so remaining wallets are not hammered, the log says the cycle stopped early, and the next cycle is delayed by at least `max(10 s, 3 × spacing)` (the footer countdown reflects this delay). That next cycle resumes at the wallet that hit the limit (then wraps through the rest), so wallets that already succeeded in the cut-short cycle are not re-checked first.
 - **Recovery:** after 3 consecutive clean cycles the spacing is eased by 15% toward the initial target, so throughput recovers automatically once the API allows it.
-- **Provider fallback:** for the default mainnet configuration, a 429 on blockstream.info first tries mempool.space (and vice versa) before the engine-level pause/backoff applies. Custom API URLs use only the configured endpoint and the same pause/backoff logic.
-- For hundreds of wallets at short intervals on a strict free endpoint, the paced cycle may be longer than the configured interval; point **Bitcoin API URL** at your own Esplora/electrs instance for full-speed monitoring.
+- **Provider fallback:** for the default mainnet configuration the order is mempool.space → blockstream.info → mempool.emzy.de; a 429/5xx/network error moves to the next provider before the engine-level pause/backoff applies. Broadcasts walk the same list (a provider answering “already in mempool/chain” counts as success). Custom API URLs use only the configured endpoint with the same pause/backoff logic.
+- For hundreds of wallets at short intervals on a strict free endpoint, use the default batch mode or point **Bitcoin API URL** at your own Esplora/electrs instance for full-speed monitoring.
 
 ### Security and privacy
 
@@ -146,7 +149,7 @@ Mempool.space's public endpoint rate-limited this machine after ~21 rapid reques
 
 ### Single source of truth: `VERSION`
 
-[VERSION](VERSION) holds the application version in SemVer form `MAJOR.MINOR.PATCH` (currently `1.0.0`). `build.ps1` reads it on every build and generates `build/generated/version.h`, which is embedded in:
+[VERSION](VERSION) holds the application version in SemVer form `MAJOR.MINOR.PATCH` (currently `1.0.1`). `build.ps1` reads it on every build and generates `build/generated/version.h`, which is embedded in:
 
 - the Windows executable resource (`FileVersion` / `ProductVersion`, e.g. `1.0.0.0` — inspect with `(Get-Item dist\BtcWalletWatcher.exe).VersionInfo`);
 - the About dialog (**Help → About Bitcoin Wallet Watcher** → “Bitcoin Wallet Watcher v1.0.0”);
@@ -254,7 +257,7 @@ build.bat -Tests -RunTests
 
 ### Core tests (`build\test_core.exe`)
 
-363 checks (367 with `--live`), all passing:
+370 checks (378 with `--live`), all passing:
 
 - SHA-256 standard vectors and streaming.
 - **BIP340 official test vectors**: 15 signature verifications and 4 deterministic signing vectors (invalid keys/signatures rejected).
@@ -264,7 +267,7 @@ build.bat -Tests -RunTests
 - Spreadsheets: CSV (quotes/newlines/delimiters), XLSX (shared strings), XLS (BIFF8) parsed to identical tables; mixed BIP86/direct import validation counts; the provided workbook (`keys.xlsx` / `recovered_keys.xlsx`) validates every row as **verified direct P2TR (0 BIP86, 0 mismatches, 0 invalid)**.
 - Display formatting: trailing-zero trimming for BTC amounts, grouped amounts, fee rates and durations (`0.001`, `0`, `1.5`, `2`, `1,000`), plus trimmed amounts in Telegram messages.
 - Config/.env parsing (including `DESTINATION_ADDDRESS`), direct-mode persistence, validation bounds, DPAPI round-trip, atomic save, plaintext-secret absence, wrong-key DPAPI failure.
-- `--live`: blockstream.info fee estimate and a read-only UTXO query.
+- `--live`: mempool.space fee estimate and read-only UTXO query; blockchain.info batch balances for 3 addresses and for **all 136 addresses in the provided workbook** (chunked into 3 requests).
 
 ### End-to-end test (`tests\e2e\run_e2e.py`)
 
@@ -274,13 +277,13 @@ Automated with **real Bitcoin Core 32.1 in regtest**, the **real application UI*
 python tests\e2e\run_e2e.py --bitcoin-bin "C:\path\to\bitcoin-32.1\bin" --no-screenshots
 ```
 
-Required Python packages: `requests`, `pillow`, `pywinauto`. The run creates `tests\e2e_runtime\` (bitcoind data, logs, result.json) and cleans up its processes. The Esplora mock supports a `rate_limit.json` control file (429 + `Retry-After` + cooldown) used to test rate-limit handling deterministically.
+Required Python packages: `requests`, `pillow`, `pywinauto`. The run creates `tests\e2e_runtime\` (bitcoind data, logs, result.json) and cleans up its processes. The mock Esplora server also exposes `/batch/balance` (used via `BTCWW_BATCH_API_BASE`) and supports a `rate_limit.json` control file (429 + `Retry-After` + cooldown) for deterministic rate-limit testing.
 
-Verified in the latest run (47 assertions, all passed):
+Verified in the latest run (49 assertions, all passed):
 
 The four fixture wallets deliberately mix the supported rules: **w1 direct, w2 BIP86, w3 direct, w4 direct**.
 
-1. First launch seeds Settings from `.env`; the mapping dialog shows Private key column first; UI file dialog + mapping import four verified regtest wallets (1 BIP86, 3 direct P2TR). The mock Esplora API is armed to answer the first balance request with **HTTP 429 + `Retry-After: 4`**; the test verifies the app logs `API rate limit (HTTP 429)`, pauses `4s`, slows pacing to 1.5 s, retries the same wallet and completes the cycle with **0 errors**. It also checks the startup pacing log (`one request every 0.75s`).
+1. First launch seeds Settings from `.env`; the mapping dialog shows Private key column first; UI file dialog + mapping import four verified regtest wallets (1 BIP86, 3 direct P2TR). The mock batch-balance endpoint returns all four wallet balances in one request (`all 4 wallet balances fetched in one batch request`). The mock Esplora API is armed to answer the first above-threshold UTXO request with **HTTP 429 + `Retry-After: 4`**; the test verifies the app logs `API rate limit (HTTP 429)`, pauses `4s`, slows pacing to 1.5 s, retries the same wallet and completes the cycle with **0 errors**. It also checks the startup logs for batch polling and pacing (`one request every 0.75s`).
 2. First cycle sweeps w1 (direct, two UTXOs, 0.01 BTC → 0.00999746 BTC after a 254-sat fee at 1.5 sat/vB) and w2 (BIP86, 0.003 BTC → 0.00299833 BTC after 167 sats); w3/w4 below threshold remain untouched. **Bitcoin Core accepts both the direct-key and BIP86-tweaked taproot spends**; destination holds `0.01299579 BTC`; two Telegram notifications contain the details.
 3. A new 0.0007 BTC deposit to w3 (direct) is picked up on a later cycle; it combines with w3's existing 0.0002 UTXO into a 2-input, 169 vB sweep (`0.00089746 BTC`, 64-byte Schnorr witness per input) and a third notification. Destination: `0.01389325 BTC`.
 4. Changing the threshold to `0.00003 BTC` in Settings while monitoring is running logs a restart; w4 (direct) is then swept (`0.00004833 BTC`) and a fourth notification is sent. Destination: `0.01394158 BTC` in 4 UTXOs.

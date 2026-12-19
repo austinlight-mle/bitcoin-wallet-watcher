@@ -194,6 +194,18 @@ void Engine::ThreadMain(AppConfig cfg, std::vector<Wallet> wallets, EventCallbac
         EmitLog(cb, LogLevel::Info, msg);
     }
 
+    // Mainnet batch balance polling: one request covers all wallets (see BlockchainInfoClient),
+    // so free Esplora providers are only contacted for above-threshold UTXOs, fees and broadcasts.
+    const bool batchOverride = BlockchainInfoClient::HasOverride();
+    const bool batchEnabled =
+        batchOverride || (util::Trim(cfg.apiUrl).empty() && cfg.network == bitcoin::Network::Mainnet);
+    int64_t batchCooldownUntil = 0;
+    std::string lastBatchError;
+    if (batchEnabled) {
+        EmitLog(cb, LogLevel::Info,
+                "Balance polling: batch API for wallet balances; Esplora only for above-threshold UTXOs, fee estimates and broadcasts.");
+    }
+
     auto noteAddressError = [&](const Wallet& w, const std::string& message) {
         AddressState& st = states[w.address];
         if (st.lastError != message) {
@@ -241,6 +253,33 @@ void Engine::ThreadMain(AppConfig cfg, std::vector<Wallet> wallets, EventCallbac
 
         const size_t walletTotal = wallets.size();
         const size_t cycleStartWallet = walletTotal ? (nextCycleStart % walletTotal) : 0;
+        std::unordered_map<std::string, int64_t> batchBalances;
+        bool batchUsable = false;
+        if (batchEnabled && !wallets.empty() && util::NowUnixSeconds() >= batchCooldownUntil) {
+            std::vector<std::string> addrs;
+            addrs.reserve(wallets.size());
+            for (const auto& w : wallets)
+                if (w.network == cfg.network) addrs.push_back(w.address);
+            if (!addrs.empty()) {
+                std::string berr;
+                EsploraResultInfo binfo;
+                if (BlockchainInfoClient::GetBalances(addrs, batchBalances, berr, &binfo)) {
+                    batchUsable = true;
+                    lastBatchError.clear();
+                } else {
+                    int64_t delay = binfo.retryAfterSeconds > 0 ? binfo.retryAfterSeconds : 60;
+                    delay = std::max<int64_t>(30, std::min<int64_t>(delay, 600));
+                    batchCooldownUntil = util::NowUnixSeconds() + delay;
+                    if (lastBatchError != berr) {
+                        lastBatchError = berr;
+                        EmitLog(cb, LogLevel::Warning,
+                                "Batch balance service unavailable (" + berr + "); using paced Esplora checks for " +
+                                    std::to_string(delay) + "s.");
+                    }
+                }
+            }
+        }
+
         for (size_t step = 0; step < walletTotal; ++step) {
             const size_t wi = (cycleStartWallet + step) % walletTotal;
             const Wallet& w = wallets[wi];
@@ -260,6 +299,45 @@ void Engine::ThreadMain(AppConfig cfg, std::vector<Wallet> wallets, EventCallbac
                 EmitWallet(cb, w.address, RunStatus::Error, false, 0, 0, msg);
                 cycle.walletsErrored++;
                 continue;
+            }
+
+            // Fast path: the batch balance already answers this wallet without touching Esplora.
+            if (batchUsable) {
+                auto bit = batchBalances.find(w.address);
+                if (bit != batchBalances.end()) {
+                    const int64_t bbal = bit->second;
+                    if (!w.verified) {
+                        bool above = bbal > cfg.thresholdSats;
+                        if (above) {
+                            cycle.aboveThreshold++;
+                            cycle.watchOnlyFunded++;
+                            if (!st.watchFundedLogged) {
+                                st.watchFundedLogged = true;
+                                EmitLog(cb, LogLevel::Warning,
+                                        "Watch-only wallet " + shortAddr + " holds " + util::FormatBtc(bbal) +
+                                            " BTC (above threshold), but its private key does not control the address; no sweep attempted.");
+                            }
+                        } else {
+                            st.watchFundedLogged = false;
+                        }
+                        clearAddressError(w.address);
+                        st.networkLogged = false;
+                        st.belowFeeLogged = false;
+                        cycle.walletsChecked++;
+                        EmitWallet(cb, w.address, above ? RunStatus::WatchOnlyFunded : RunStatus::WatchOnly, true, bbal,
+                                   now);
+                        continue;
+                    }
+                    if (bbal <= cfg.thresholdSats) {
+                        clearAddressError(w.address);
+                        st.networkLogged = false;
+                        st.belowFeeLogged = false;
+                        cycle.walletsChecked++;
+                        EmitWallet(cb, w.address, RunStatus::Watching, true, bbal, now);
+                        continue;
+                    }
+                    // Above threshold: fetch the exact UTXO set via Esplora below (paced + 429 backoff).
+                }
             }
 
             std::vector<bitcoin::Utxo> fetched;

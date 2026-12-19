@@ -197,6 +197,8 @@ class E2E:
     def launch_app(self, use_env=True):
         env = os.environ.copy()
         env['BTCWW_TELEGRAM_API_BASE'] = f'http://127.0.0.1:{TELEGRAM_PORT}'
+        # Force the mainnet batch-balance fast path for the local mock (regtest otherwise disables it).
+        env['BTCWW_BATCH_API_BASE'] = f'http://127.0.0.1:{ESPLORA_PORT}/batch'
         cmd = [self.exe, '--data-dir', self.appdata]
         if use_env:
             cmd += ['--env-file', self.env_path]
@@ -288,6 +290,10 @@ class E2E:
                    'transient 429 did not surface as a wallet balance failure')
         self.check(self.log_count('API pacing: one request every 0.75s') >= 1,
                    'startup log reports request pacing for 4 wallets / 5 s')
+        self.check(self.log_count('Balance polling: batch API for wallet balances') >= 1,
+                   'startup log reports batch balance polling')
+        self.check(any(e.get('event') == 'batch' and e.get('count') == 4 for e in self.esplora_events()),
+                   'all 4 wallet balances fetched in one batch request')
         self.check(self.broadcast_count() == 2, 'first cycle broadcast exactly two transactions')
         self.mine(1)
         bal, n = self.dst_balance()
