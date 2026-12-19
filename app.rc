@@ -1,11 +1,12 @@
 #include <windows.h>
+#include "version.h"
 
 101 ICON "assets\\app.ico"
 1 24 "app.manifest"
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION APP_VERSION_MAJOR,APP_VERSION_MINOR,APP_VERSION_PATCH,0
+PRODUCTVERSION APP_VERSION_MAJOR,APP_VERSION_MINOR,APP_VERSION_PATCH,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -18,11 +19,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Bitcoin Wallet Watcher"
             VALUE "FileDescription", "Bitcoin Wallet Watcher"
-            VALUE "FileVersion", "1.0.0.0"
+            VALUE "FileVersion", APP_VERSION_DOTTED_FOUR
             VALUE "InternalName", "BtcWalletWatcher"
             VALUE "OriginalFilename", "BtcWalletWatcher.exe"
             VALUE "ProductName", "Bitcoin Wallet Watcher"
-            VALUE "ProductVersion", "1.0.0.0"
+            VALUE "ProductVersion", APP_VERSION_DOTTED_FOUR
         END
     END
     BLOCK "VarFileInfo"

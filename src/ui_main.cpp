@@ -12,6 +12,7 @@
 #include "api.h"
 #include "import.h"
 #include "util.h"
+#include "version.h"
 
 #include <algorithm>
 #include <cmath>
@@ -373,6 +374,7 @@ bool MainWindow::Create(int nCmdShow) {
     UpdateWindowTitle();
 
     for (const auto& w : startupWarnings_) AppendLog(watcher::LogLevel::Warning, w);
+    AppendLog(watcher::LogLevel::Info, std::string("Bitcoin Wallet Watcher v") + APP_VERSION_STRING + " started.");
     if (!rows_.empty()) {
         AppendLog(watcher::LogLevel::Info,
                   "Loaded " + std::to_string(rows_.size()) + " saved wallet" + (rows_.size() == 1 ? "" : "s") + " for " +
@@ -609,8 +611,7 @@ LRESULT MainWindow::Proc(UINT msg, WPARAM wParam, LPARAM lParam) {
                 case CMD_TRAY_EXIT: ExitApp(); return 0;
                 case CMD_TRAY_OPEN: ShowFromTray(); return 0;
                 case CMD_ABOUT: {
-                    std::wstring text =
-                        L"Bitcoin Wallet Watcher 1.0\n\n"
+                    std::wstring text = L"Bitcoin Wallet Watcher v" + U(APP_VERSION_STRING) + L"\n\n" +
                         L"Watches your imported P2TR wallets through an Esplora-compatible Bitcoin API and sweeps "
                         L"balances above your threshold to a cold wallet, signing locally with each wallet's private key.\n\n"
                         L"Private keys never leave this computer. Saved secrets are encrypted with Windows DPAPI for "

@@ -1,15 +1,21 @@
 name: Build and Release
 
+# Versioning model (see README "Versioning and releases"):
+#   - VERSION is the single source of truth (SemVer MAJOR.MINOR.PATCH).
+#   - Push to main       -> rolling prerelease tagged "latest" (development build).
+#   - Push tag vX.Y.Z    -> immutable versioned release; tag must equal VERSION.
+#   - Manual dispatch    -> same behavior as the selected ref.
 on:
   push:
     branches: [main]
+    tags: ['v*.*.*']
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-latest
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -21,41 +27,91 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Build and run core tests (MSVC x64)
+      - name: Resolve and validate version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          file_ver="$(tr -d '\r\n' < VERSION)"
+          if ! [[ "$file_ver" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::VERSION must be SemVer MAJOR.MINOR.PATCH with no leading zeros (got '$file_ver')."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag_ver="${GITHUB_REF_NAME#v}"
+            if ! [[ "$tag_ver" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::Tag '$GITHUB_REF_NAME' is not a SemVer tag like v1.2.3."
+              exit 1
+            fi
+            if [ "$file_ver" != "$tag_ver" ]; then
+              echo "::error::Tag v$tag_ver does not match VERSION ($file_ver). Bump VERSION and commit before tagging."
+              exit 1
+            fi
+          fi
+          short_sha="${GITHUB_SHA::7}"
+          {
+            echo "version=$file_ver"
+            echo "short_sha=$short_sha"
+          } >> "$GITHUB_OUTPUT"
+          echo "Version: v$file_ver (commit $short_sha, ref $GITHUB_REF)"
+
+      - name: Build and run core tests (MSVC x64, version from VERSION)
         shell: cmd
         run: powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -Clean -Tests -RunTests
 
-      - name: Prepare release files and checksum
+      - name: Prepare versioned release files and checksums
         shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
         run: |
+          if (-not (Test-Path "dist\BtcWalletWatcher.exe")) { throw "Build did not produce dist\BtcWalletWatcher.exe" }
+          $version = $env:APP_VERSION
+          if (-not $version) { throw "Missing resolved version" }
+          $rel = "release"
+          if (Test-Path $rel) { Remove-Item -Recurse -Force $rel }
+          New-Item -ItemType Directory -Path $rel | Out-Null
+
           $exe = "dist\BtcWalletWatcher.exe"
-          if (-not (Test-Path $exe)) { throw "Build did not produce $exe" }
+          $versioned = "BtcWalletWatcher-$version-win64.exe"
+          Copy-Item $exe (Join-Path $rel $versioned)
+          Copy-Item $exe (Join-Path $rel "BtcWalletWatcher.exe")
           $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
-          "$hash  BtcWalletWatcher.exe" | Set-Content -Encoding ascii -NoNewline "dist\BtcWalletWatcher.exe.sha256"
-          Copy-Item README.md "dist\README.md"
-          Get-ChildItem dist | Format-Table Name, Length
-          Get-Content "dist\BtcWalletWatcher.exe.sha256"
+          "$hash  $versioned" | Set-Content -Encoding ascii -NoNewline (Join-Path $rel "$versioned.sha256")
+          "$hash  BtcWalletWatcher.exe" | Set-Content -Encoding ascii -NoNewline (Join-Path $rel "BtcWalletWatcher.exe.sha256")
+          Copy-Item README.md (Join-Path $rel "README.md")
+
+          $vi = (Get-Item $exe).VersionInfo
+          Write-Host "Embedded FileVersion: $($vi.FileVersion); ProductVersion: $($vi.ProductVersion)"
+          if ($vi.ProductVersion -ne "$version.0") {
+            throw "Executable ProductVersion '$($vi.ProductVersion)' does not match VERSION '$version'"
+          }
+          Get-ChildItem $rel | Format-Table Name, Length
+          Get-Content (Join-Path $rel "$versioned.sha256")
+          Write-Host ""
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BtcWalletWatcher-win64
-          path: |
-            dist/BtcWalletWatcher.exe
-            dist/BtcWalletWatcher.exe.sha256
-            dist/README.md
+          name: BtcWalletWatcher-${{ steps.version.outputs.version }}-win64
+          path: release/*
           if-no-files-found: error
 
-      - name: Publish or update the "latest" GitHub release
+      - name: Publish or update rolling development release (main)
         if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          SHORT_SHA: ${{ steps.version.outputs.short_sha }}
         run: |
           set -euo pipefail
-          sha256="$(cut -d' ' -f1 dist/BtcWalletWatcher.exe.sha256)"
+          title="Development build (main) - v${APP_VERSION} (${SHORT_SHA})"
+          sha256="$(cut -d' ' -f1 "release/BtcWalletWatcher-${APP_VERSION}-win64.exe.sha256")"
           cat > release-notes.md <<EOF
-          ## Bitcoin Wallet Watcher - latest build from \`main\`
+          ## Bitcoin Wallet Watcher v${APP_VERSION} - development build from \`main\`
+
+          Automatic build of the current \`main\` branch. This is a rolling pre-release, not a tagged stable version.
+          The embedded application version is **v${APP_VERSION}** (commit \`${SHORT_SHA}\`).
 
           - Commit: [\`${GITHUB_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})
           - Workflow run: [#${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})
@@ -63,28 +119,93 @@ jobs:
           - Core tests: **passed** (\`build.ps1 -Tests -RunTests\`)
 
           ### Download
-          - \`BtcWalletWatcher.exe\` - Windows x64 executable, no installer or runtime needed
-          - \`BtcWalletWatcher.exe.sha256\` - SHA-256 checksum
+          - \`BtcWalletWatcher-${APP_VERSION}-win64.exe\` - versioned executable
+          - \`BtcWalletWatcher.exe\` - same binary, unversioned alias for this rolling release
+          - \`*.sha256\` - SHA-256 checksums
 
           \`\`\`
-          ${sha256}  BtcWalletWatcher.exe
+          ${sha256}  BtcWalletWatcher-${APP_VERSION}-win64.exe
           \`\`\`
 
-          Direct download: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest/download/BtcWalletWatcher.exe
-
-          See the repository README for setup, settings, security notes and source-wallet derivation rules.
+          Rolling download: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/latest/BtcWalletWatcher.exe
+          Latest stable tagged release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest
           EOF
 
+          assets=(
+            "release/BtcWalletWatcher-${APP_VERSION}-win64.exe"
+            "release/BtcWalletWatcher-${APP_VERSION}-win64.exe.sha256"
+            release/BtcWalletWatcher.exe
+            release/BtcWalletWatcher.exe.sha256
+            release/README.md
+          )
+
           if gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Updating existing 'latest' release assets..."
-            gh release upload latest dist/BtcWalletWatcher.exe dist/BtcWalletWatcher.exe.sha256 \
-              --repo "$GITHUB_REPOSITORY" --clobber
+            echo "Updating existing rolling 'latest' release..."
+            keep=" BtcWalletWatcher.exe BtcWalletWatcher.exe.sha256 BtcWalletWatcher-${APP_VERSION}-win64.exe BtcWalletWatcher-${APP_VERSION}-win64.exe.sha256 README.md "
+            while IFS= read -r name; do
+              [ -z "$name" ] && continue
+              case "$keep" in
+                *" $name "*) ;;
+                *)
+                  echo "Removing stale asset from an older version: $name"
+                  gh release delete-asset latest "$name" --repo "$GITHUB_REPOSITORY" --yes
+                  ;;
+              esac
+            done < <(gh release view latest --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            gh release upload latest "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit latest --repo "$GITHUB_REPOSITORY" \
-              --title "Latest build (main)" --notes-file release-notes.md --latest
+              --title "$title" --notes-file release-notes.md --prerelease --latest=false
           else
-            echo "Creating 'latest' release..."
-            gh release create latest dist/BtcWalletWatcher.exe dist/BtcWalletWatcher.exe.sha256 \
-              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "Latest build (main)" --notes-file release-notes.md --latest
+            echo "Creating rolling 'latest' pre-release..."
+            gh release create latest "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$title" --notes-file release-notes.md --prerelease
           fi
-          echo "Release URL: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest"
+          echo "Rolling release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/latest"
+
+      - name: Publish immutable versioned release (tag vX.Y.Z)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists. Versioned releases are immutable: bump VERSION and push a new tag (for example v${APP_VERSION%.*}.$(( ${APP_VERSION##*.} + 1 )))."
+            exit 1
+          fi
+          sha256="$(cut -d' ' -f1 "release/BtcWalletWatcher-${APP_VERSION}-win64.exe.sha256")"
+          cat > release-notes.md <<EOF
+          ## Bitcoin Wallet Watcher v${APP_VERSION}
+
+          Tagged stable release built from \`${tag}\` (commit \`${GITHUB_SHA}\`).
+
+          - Commit: [\`${GITHUB_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})
+          - Workflow run: [#${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})
+          - Built on \`${RUNNER_OS}\` with MSVC x64 (static CRT)
+          - Embedded FileVersion/ProductVersion: \`${APP_VERSION}.0\`
+          - Core tests: **passed** (\`build.ps1 -Tests -RunTests\`)
+
+          ### Download
+          - \`BtcWalletWatcher-${APP_VERSION}-win64.exe\` - Windows x64 executable (pinned version)
+          - \`BtcWalletWatcher.exe\` - same binary, unversioned alias for the latest stable release
+          - \`*.sha256\` - SHA-256 checksums
+
+          \`\`\`
+          ${sha256}  BtcWalletWatcher-${APP_VERSION}-win64.exe
+          \`\`\`
+
+          Latest stable download: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest/download/BtcWalletWatcher.exe
+          Pinned download: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${tag}/BtcWalletWatcher-${APP_VERSION}-win64.exe
+          EOF
+
+          gh release create "$tag" \
+            "release/BtcWalletWatcher-${APP_VERSION}-win64.exe" \
+            "release/BtcWalletWatcher-${APP_VERSION}-win64.exe.sha256" \
+            release/BtcWalletWatcher.exe \
+            release/BtcWalletWatcher.exe.sha256 \
+            release/README.md \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Bitcoin Wallet Watcher v${APP_VERSION}" \
+            --notes-file release-notes.md --latest
+          echo "Versioned release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${tag}"

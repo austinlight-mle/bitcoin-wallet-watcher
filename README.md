@@ -131,39 +131,86 @@ Mempool.space's public endpoint rate-limited this machine after ~21 rapid reques
   - Consensus does not require an output key to be tweaked: the owner can spend it with a BIP340 Schnorr signature made directly with `d` (normalized to even-Y) under `P`. The app now supports this rule and signs such inputs directly.
   - Result in the updated app: **113 verified (0 BIP86, 113 direct P2TR), 0 mismatches, 0 invalid** — see `docs/screenshots/keys-xlsx-verification.png`. Because these are non-BIP86 outputs, recovery tools that only scan BIP86 addresses will not find them by seed phrase; keep `keys.xlsx`/the raw keys safe. The app handles them from the imported key and address as-is.
 
-## GitHub Actions: build and release on push to `main`
+## Versioning and releases
 
-Workflow: [.github/workflows/build-release.yml](.github/workflows/build-release.yml)
+### Single source of truth: `VERSION`
 
-On every push to `main` (or manual **Run workflow**) a `windows-latest` runner:
+[VERSION](VERSION) holds the application version in SemVer form `MAJOR.MINOR.PATCH` (currently `1.0.0`). `build.ps1` reads it on every build and generates `build/generated/version.h`, which is embedded in:
 
-1. Runs `build.ps1 -Clean -Tests -RunTests` (MSVC build + all core tests).
-2. Uploads `BtcWalletWatcher.exe`, its SHA-256 file and `README.md` as the workflow artifact `BtcWalletWatcher-win64`.
-3. Creates or updates the rolling GitHub Release tagged **`latest`** ("Latest build (main)") with:
-   - `BtcWalletWatcher.exe`
-   - `BtcWalletWatcher.exe.sha256`
-   - release notes containing the commit SHA, workflow run link and checksum.
+- the Windows executable resource (`FileVersion` / `ProductVersion`, e.g. `1.0.0.0` — inspect with `(Get-Item dist\BtcWalletWatcher.exe).VersionInfo`);
+- the About dialog (**Help → About Bitcoin Wallet Watcher** → “Bitcoin Wallet Watcher v1.0.0”);
+- the startup activity log line (`Bitcoin Wallet Watcher v1.0.0 started.`, also in `app.log`);
+- release titles, notes, artifact names and asset filenames (`BtcWalletWatcher-<VERSION>-win64.exe`).
 
-Download the newest build from the repository's **Releases → Latest build (main)**, or directly:
+For local experiments only, `build.ps1 -Version 1.2.3` (or `build.bat -Version 1.2.3`) overrides the version for that build. CI never overrides it: it always builds from `VERSION`, and tag jobs fail if the tag does not equal `VERSION`.
+
+When to bump `VERSION`:
+
+| Change | Bump | Example |
+|---|---|---|
+| Bug/security fixes only | PATCH | `1.0.0` → `1.0.1` |
+| New backwards-compatible features | MINOR | `1.0.0` → `1.1.0` |
+| Breaking changes (config format, behavior) | MAJOR | `1.0.0` → `2.0.0` |
+
+Between bumps, `main` builds still carry the current `VERSION`; the commit SHA in the release title/notes (and in the `v<VERSION>` table above) tells them apart. Bump `VERSION` when you want a new named version.
+
+### What the workflow does
+
+Workflow: [.github/workflows/build-release.yml](.github/workflows/build-release.yml), triggered on pushes to `main`, pushes of SemVer tags `v*.*.*`, or manual **Run workflow**. Every run builds and tests on `windows-latest` with `build.ps1 -Clean -Tests -RunTests` and uploads the workflow artifact `BtcWalletWatcher-<VERSION>-win64`.
+
+| Trigger | GitHub Release | Assets | GitHub “Latest” |
+|---|---|---|---|
+| Push to `main` | Rolling pre-release tagged **`latest`**, title `Development build (main) - v<VERSION> (<shortsha>)`; created or updated in place. Stale versioned assets from older versions are removed. | `BtcWalletWatcher-<VERSION>-win64.exe` + `.sha256`, unversioned alias `BtcWalletWatcher.exe` + `.sha256`, `README.md` | No (marked pre-release) |
+| Push tag `vX.Y.Z` | Immutable release tagged **`vX.Y.Z`**, title `Bitcoin Wallet Watcher vX.Y.Z`. Fails if `X.Y.Z != VERSION`, or if the release/tag already exists. | Same set, with `<VERSION>` = `X.Y.Z` | Yes |
+
+Download URLs:
 
 ```
-https://github.com/<owner>/<repo>/releases/latest/download/BtcWalletWatcher.exe
+# Rolling development build from main (always the newest main build)
+https://github.com/<owner>/<repo>/releases/tag/latest
+https://github.com/<owner>/<repo>/releases/latest/download/BtcWalletWatcher.exe        # newest stable tagged release (unversioned alias)
+https://github.com/<owner>/<repo>/releases/latest/download/BtcWalletWatcher-<VERSION>-win64.exe
+https://github.com/<owner>/<repo>/releases/download/v<X.Y.Z>/BtcWalletWatcher-<X.Y.Z>-win64.exe   # pinned to a version
 ```
 
-The workflow uses only `GITHUB_TOKEN` (`permissions: contents: write`) and the runner's built-in `gh` CLI; no third-party release action or personal token is needed. If an organization policy blocks release creation, set **Settings → Actions → General → Workflow permissions** to *Read and write permissions*.
+Before the first `vX.Y.Z` tag exists, the only release is the rolling `latest` pre-release; `/releases/latest` starts resolving to stable releases once you publish one.
 
-To publish this workspace to GitHub for the first time:
+### Cutting a versioned release
 
 ```bash
-# with GitHub CLI installed and authenticated (recommended; private by default)
+# 1. Bump VERSION (e.g. 1.0.1 for a fix, 1.1.0 for features) and update README/tests as needed.
+#    VERSION file: 1.1.0
+
+# 2. Commit the bump on main and push it.
+git add VERSION
+git commit -m "Release v1.1.0"
+git push origin main
+
+# 3. Tag that exact commit and push the tag. This publishes the versioned GitHub Release.
+git tag -a v1.1.0 -m "Bitcoin Wallet Watcher v1.1.0"
+git push origin v1.1.0
+```
+
+Pushing `main` updates the rolling pre-release immediately; pushing the tag validates `VERSION == 1.1.0`, rebuilds, checks the embedded `ProductVersion` is `1.1.0.0`, and publishes the stable `v1.1.0` release. Versioned releases are immutable: to ship another build, bump `VERSION` and create a new tag — never move or reuse a version tag. If `VERSION` and the tag disagree, or if the release already exists, the workflow fails without publishing.
+
+### First-time GitHub setup
+
+The workflow uses only `GITHUB_TOKEN` (`permissions: contents: write`) and the runner's built-in `gh` CLI — no third-party release action or personal token. If an organization policy blocks release creation, set **Settings → Actions → General → Workflow permissions** to *Read and write permissions*.
+
+```bash
+# with GitHub CLI installed and authenticated (private repo by default)
 gh repo create btc-wallet-watcher --private --source . --remote origin --push
 
 # or: create an empty repository on github.com, then
 git remote add origin https://github.com/<owner>/btc-wallet-watcher.git
 git push -u origin main
+
+# publish the first stable release
+git tag -a v1.0.0 -m "Bitcoin Wallet Watcher v1.0.0"
+git push origin v1.0.0
 ```
 
-`.env`, `keys.xlsx`, `build/`, `dist/` and `tests/e2e_runtime/` are git-ignored — only source, tests, docs and synthetic fixtures are committed.
+`.env`, `keys.xlsx`, `build/`, `dist/`, `release/` and `tests/e2e_runtime/` are git-ignored — only source, tests, docs and synthetic fixtures are committed.
 
 ## Building
 

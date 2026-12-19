@@ -1,6 +1,7 @@
 # Build output and local test artifacts
 /build/
 /dist/
+/release/
 /tests/e2e_runtime/
 *.log
 *.pid
