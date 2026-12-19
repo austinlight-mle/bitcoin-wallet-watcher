@@ -44,6 +44,13 @@ struct AddressState {
     bool networkLogged = false;
 };
 
+// Request pacing / rate-limit handling for free public API endpoints.
+constexpr double kMinRequestSpacingSec = 0.4;   // 2.5 requests/second at most, even for large sets
+constexpr double kMaxRequestSpacingSec = 10.0;  // adaptive ceiling after repeated 429 responses
+constexpr double kMaxRateLimitPauseSec = 300.0;
+constexpr int kMaxRateLimitRetries = 3;         // retries for the same request after a 429 pause
+constexpr int kCleanCyclesToSpeedUp = 3;        // clean cycles before easing the spacing by 15%
+
 void EmitLog(const EventCallback& cb, LogLevel level, const std::string& message) {
     auto* ev = MakeEvent(EngineEvent::Type::Log);
     ev->level = level;
@@ -130,6 +137,33 @@ void Engine::ThreadMain(AppConfig cfg, std::vector<Wallet> wallets, EventCallbac
     bool telegramConfigured = !util::Trim(cfg.telegramToken).empty() && !util::Trim(cfg.telegramChatId).empty();
     bool telegramSkipLogged = false;
 
+    auto waitInterruptible = [&](double seconds) {
+        if (seconds <= 0.0) return;
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_.wait_for(lock, std::chrono::duration<double>(seconds), [&]() { return stopRequested_; });
+    };
+
+    // Spread wallet checks across the interval and never issue requests faster than
+    // floorSpacing. If the API still answers 429, spacing adapts upward (slowDownForRateLimit).
+    const double walletCount = (double)std::max<size_t>(1, wallets.size());
+    const double floorSpacing =
+        std::clamp((double)cfg.intervalSeconds * 0.6 / walletCount, kMinRequestSpacingSec, 1.5);
+    double requestSpacing = floorSpacing;
+    int cleanCyclesSinceLimit = 0;
+    auto lastRequest = Clock::now() - std::chrono::hours(1);
+
+    auto waitBeforeRequest = [&]() -> bool {
+        if (isStopping()) return false;
+        auto now = Clock::now();
+        double since = std::chrono::duration<double>(now - lastRequest).count();
+        if (since < requestSpacing) {
+            waitInterruptible(requestSpacing - since);
+            if (isStopping()) return false;
+        }
+        lastRequest = Clock::now();
+        return true;
+    };
+
     const std::string netName = bitcoin::GetNetworkInfo(cfg.network).displayName;
     const std::string shortDest = util::Shorten(util::Trim(cfg.destinationAddress), 10, 8);
     EmitLog(cb, LogLevel::Info,
@@ -145,6 +179,20 @@ void Engine::ThreadMain(AppConfig cfg, std::vector<Wallet> wallets, EventCallbac
     else
         EmitLog(cb, LogLevel::Info, "Fee rate: automatic (Esplora estimate, target 2 blocks, max " +
                                         std::to_string((int)bitcoin::kMaxAutoFeeRateSatVb) + " sat/vB).");
+    {
+        double expected = floorSpacing * (double)wallets.size();
+        std::string msg = "API pacing: one request every " + util::FormatDecimal(floorSpacing, 2) + "s";
+        if (wallets.size() > 1) {
+            msg += " (about " + util::FormatDecimal(expected, 1) + "s per full cycle of " +
+                   std::to_string(wallets.size()) + " wallets)";
+        }
+        msg += ".";
+        if (expected > (double)cfg.intervalSeconds * 0.95) {
+            msg += " A full cycle is longer than the " + std::to_string(cfg.intervalSeconds) +
+                   "s interval; cycles run back-to-back while respecting the API rate limit.";
+        }
+        EmitLog(cb, LogLevel::Info, msg);
+    }
 
     auto noteAddressError = [&](const Wallet& w, const std::string& message) {
         AddressState& st = states[w.address];
@@ -158,6 +206,10 @@ void Engine::ThreadMain(AppConfig cfg, std::vector<Wallet> wallets, EventCallbac
         if (it != states.end()) it->second.lastError.clear();
     };
 
+    // If a cycle is cut short by persistent rate limiting, the next cycle resumes at
+    // that wallet instead of re-checking the ones that already succeeded.
+    size_t nextCycleStart = 0;
+
     while (!isStopping()) {
         auto cycleStart = Clock::now();
         CycleInfo cycle;
@@ -166,8 +218,32 @@ void Engine::ThreadMain(AppConfig cfg, std::vector<Wallet> wallets, EventCallbac
         bool feeFetched = false, feeOk = false;
         double feeRate = 0.0;
         std::string feeError;
+        bool hadRateLimitThisCycle = false;
+        bool abortCycle = false;
 
-        for (const Wallet& w : wallets) {
+        auto slowDownForRateLimit = [&](const std::string& context, int retryAfter) {
+            hadRateLimitThisCycle = true;
+            cleanCyclesSinceLimit = 0;
+            requestSpacing = std::min(kMaxRequestSpacingSec, std::max(requestSpacing * 2.0, requestSpacing + 0.5));
+            double pause = std::max(2.0, requestSpacing * 2.0);
+            std::string hint;
+            if (retryAfter > 0) {
+                pause = std::max(pause, (double)retryAfter);
+                hint = " (Retry-After: " + std::to_string(retryAfter) + "s)";
+            }
+            pause = std::min(pause, kMaxRateLimitPauseSec);
+            EmitLog(cb, LogLevel::Warning,
+                    "API rate limit (HTTP 429) while " + context + ". Pausing " + util::FormatDecimal(pause, 1) + "s" +
+                        hint + " and slowing wallet checks to one every " + util::FormatDecimal(requestSpacing, 2) + "s.");
+            waitInterruptible(pause);
+            return pause;
+        };
+
+        const size_t walletTotal = wallets.size();
+        const size_t cycleStartWallet = walletTotal ? (nextCycleStart % walletTotal) : 0;
+        for (size_t step = 0; step < walletTotal; ++step) {
+            const size_t wi = (cycleStartWallet + step) % walletTotal;
+            const Wallet& w = wallets[wi];
             if (isStopping()) break;
             const std::string shortAddr = util::Shorten(w.address, 12, 6);
             AddressState& st = states[w.address];
@@ -188,10 +264,38 @@ void Engine::ThreadMain(AppConfig cfg, std::vector<Wallet> wallets, EventCallbac
 
             std::vector<bitcoin::Utxo> fetched;
             std::string err;
-            if (!api.GetUtxos(w.address, fetched, err)) {
+            bool fetchedOk = false;
+            bool rateLimitExhausted = false;
+            for (int attempt = 0;; ++attempt) {
+                if (!waitBeforeRequest()) break;
+                EsploraResultInfo rinfo;
+                if (api.GetUtxos(w.address, fetched, err, &rinfo)) {
+                    fetchedOk = true;
+                    break;
+                }
+                if (!rinfo.rateLimited) break;
+                if (attempt < kMaxRateLimitRetries) {
+                    slowDownForRateLimit("checking balance of " + shortAddr, rinfo.retryAfterSeconds);
+                    if (isStopping()) break;
+                    continue;
+                }
+                rateLimitExhausted = true;
+                break;
+            }
+            if (isStopping()) break;
+            if (!fetchedOk) {
                 noteAddressError(w, "Balance check failed for " + shortAddr + ": " + err);
                 EmitWallet(cb, w.address, RunStatus::Error, false, 0, 0, err);
                 cycle.walletsErrored++;
+                if (rateLimitExhausted) {
+                    abortCycle = true;
+                    nextCycleStart = wi;
+                    EmitLog(cb, LogLevel::Warning,
+                            "API rate limit persisted after " + std::to_string(kMaxRateLimitRetries + 1) +
+                                " attempts; ending this cycle early and pausing before the next one, which will resume at " +
+                                shortAddr + ".");
+                    break;
+                }
                 continue;
             }
             st.networkLogged = false;
@@ -239,11 +343,27 @@ void Engine::ThreadMain(AppConfig cfg, std::vector<Wallet> wallets, EventCallbac
                 if (!feeFetched) {
                     feeFetched = true;
                     double rawRate = 0.0;
-                    feeOk = api.GetFeeRate(rawRate, feeError);
+                    for (int attempt = 0;; ++attempt) {
+                        if (!waitBeforeRequest()) break;
+                        EsploraResultInfo rinfo;
+                        feeError.clear();
+                        if (api.GetFeeRate(rawRate, feeError, &rinfo)) {
+                            feeOk = true;
+                            break;
+                        }
+                        if (rinfo.rateLimited && attempt < kMaxRateLimitRetries) {
+                            slowDownForRateLimit("fetching the fee estimate", rinfo.retryAfterSeconds);
+                            if (isStopping()) break;
+                            continue;
+                        }
+                        break;
+                    }
+                    if (isStopping()) break;
                     if (feeOk) {
                         if (rawRate > bitcoin::kMaxAutoFeeRateSatVb) {
                             EmitLog(cb, LogLevel::Warning,
-                                    "Estimated fee rate " + std::to_string(rawRate) + " sat/vB exceeds the safety cap; using " +
+                                    "Estimated fee rate " + util::FormatDecimal(rawRate, 3) +
+                                        " sat/vB exceeds the safety cap; using " +
                                         std::to_string((int)bitcoin::kMaxAutoFeeRateSatVb) + " sat/vB.");
                         }
                         feeRate = std::clamp(rawRate, 1.0, bitcoin::kMaxAutoFeeRateSatVb);
@@ -335,6 +455,15 @@ void Engine::ThreadMain(AppConfig cfg, std::vector<Wallet> wallets, EventCallbac
         cycle.walletsOk = cycle.walletsChecked;
         double waitSec = (double)cfg.intervalSeconds - elapsed;
         if (waitSec < 0) waitSec = 0;
+        if (abortCycle) {
+            double cooldown = std::max(10.0, requestSpacing * 3.0);
+            if (cooldown > waitSec) {
+                waitSec = cooldown;
+                EmitLog(cb, LogLevel::Warning,
+                        "Next cycle delayed for " + util::FormatDecimal(waitSec, 1) +
+                            "s because the API is still rate limiting requests.");
+            }
+        }
         cycle.nextCheckEpoch = util::NowUnixSeconds() + (int64_t)std::ceil(waitSec);
 
         {
@@ -343,12 +472,30 @@ void Engine::ThreadMain(AppConfig cfg, std::vector<Wallet> wallets, EventCallbac
                                   std::to_string(cycle.swept) + " swept, " + std::to_string(cycle.walletsErrored) +
                                   " error" + (cycle.walletsErrored == 1 ? "" : "s") + " (" +
                                   util::FormatDecimal(cycle.durationSec, 2) + "s)";
+            if (abortCycle) summary += " (cycle stopped early: API rate limit)";
             EmitLog(cb, cycle.walletsErrored > 0 ? LogLevel::Warning : LogLevel::Info, summary);
         }
         {
             auto* ev = MakeEvent(EngineEvent::Type::CycleCompleted);
             ev->cycle = cycle;
             cb(std::unique_ptr<EngineEvent>(ev));
+        }
+
+        // Ease the pacing back toward the configured target only after several clean cycles.
+        if (!hadRateLimitThisCycle && cycle.walletsErrored == 0) {
+            ++cleanCyclesSinceLimit;
+        } else {
+            cleanCyclesSinceLimit = 0;
+        }
+        if (cleanCyclesSinceLimit >= kCleanCyclesToSpeedUp && requestSpacing > floorSpacing + 0.001) {
+            double next = std::max(floorSpacing, requestSpacing * 0.85);
+            if (next < requestSpacing - 0.01) {
+                EmitLog(cb, LogLevel::Info,
+                        "API pacing eased to one request every " + util::FormatDecimal(next, 2) + "s after " +
+                            std::to_string(kCleanCyclesToSpeedUp) + " clean cycles.");
+            }
+            requestSpacing = next;
+            cleanCyclesSinceLimit = 0;
         }
 
         std::unique_lock<std::mutex> lock(mutex_);

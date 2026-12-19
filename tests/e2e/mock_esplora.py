@@ -42,8 +42,38 @@ def main():
     os.makedirs(args.log_dir, exist_ok=True)
     log_path = os.path.join(args.log_dir, 'esplora.jsonl')
     fee_path = os.path.join(args.log_dir, 'fee_estimates.json')
+    rate_limit_path = os.path.join(args.log_dir, 'rate_limit.json')
     lock = threading.Lock()
+    rl_lock = threading.Lock()
+    rl_state = {'until': 0.0, 'retry_after': 0, 'remaining': 0, 'cooldown': 1.0}
     rpc = Rpc(args.rpc_url, args.rpc_user, args.rpc_password)
+
+    def rate_limit_hit():
+        """Test hook: a rate_limit.json file makes the next GET(s) return HTTP 429.
+
+        File format: {"requests": 1, "retry_after": 4, "cooldown": 1.0}
+        All GETs during the cooldown window also receive 429 so a retrying client
+        must wait before trying again.
+        """
+        now = time.time()
+        with rl_lock:
+            if now < rl_state['until']:
+                return True, int(rl_state['retry_after'])
+            if rl_state['remaining'] <= 0 and os.path.exists(rate_limit_path):
+                try:
+                    with open(rate_limit_path, encoding='utf-8') as f:
+                        cfg = json.load(f)
+                    os.remove(rate_limit_path)
+                    rl_state['remaining'] = int(cfg.get('requests', 1))
+                    rl_state['retry_after'] = int(cfg.get('retry_after', 1))
+                    rl_state['cooldown'] = float(cfg.get('cooldown', 1.0))
+                except Exception:
+                    pass
+            if rl_state['remaining'] > 0:
+                rl_state['remaining'] -= 1
+                rl_state['until'] = now + float(rl_state['cooldown'])
+                return True, int(rl_state['retry_after'])
+            return False, 0
 
     def log(entry):
         entry['ts'] = time.time()
@@ -72,8 +102,19 @@ def main():
             self.wfile.write(body)
 
         def do_GET(self):
-            log({'method': 'GET', 'path': self.path})
             path = self.path.split('?')[0]
+            limited, retry_after = rate_limit_hit()
+            if limited:
+                log({'method': 'GET', 'path': path, 'event': 'rate_limited', 'retry_after': retry_after})
+                body = b'rate limited (mock)'
+                self.send_response(429)
+                self.send_header('Content-Type', 'text/plain')
+                self.send_header('Retry-After', str(retry_after))
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            log({'method': 'GET', 'path': self.path})
             try:
                 if path.startswith('/address/') and path.endswith('/utxo'):
                     addr = path[len('/address/'):-len('/utxo')]

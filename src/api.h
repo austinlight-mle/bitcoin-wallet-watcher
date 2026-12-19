@@ -10,6 +10,13 @@
 struct HttpResponse {
     int status = 0;
     std::string body;
+    long retryAfterSeconds = -1;  // parsed from Retry-After / rate-limit headers (-1 = absent)
+};
+
+// Extra detail for callers that pace requests and back off on HTTP 429.
+struct EsploraResultInfo {
+    bool rateLimited = false;
+    int retryAfterSeconds = -1;
 };
 
 class HttpClient {
@@ -32,12 +39,14 @@ public:
     explicit EsploraClient(const AppConfig& cfg);
 
     const std::string& BaseUrl() const { return baseUrl_; }
-    bool GetUtxos(const std::string& address, std::vector<bitcoin::Utxo>& out, std::string& err);
-    bool GetFeeRate(double& outSatVb, std::string& err);
+    bool GetUtxos(const std::string& address, std::vector<bitcoin::Utxo>& out, std::string& err,
+                  EsploraResultInfo* info = nullptr);
+    bool GetFeeRate(double& outSatVb, std::string& err, EsploraResultInfo* info = nullptr);
     bool Broadcast(const std::string& rawTxHex, std::string& outTxid, std::string& err);
 
 private:
-    bool GetWithFallback(const std::string& path, const char* what, HttpResponse& resp, std::string& err);
+    bool GetWithFallback(const std::string& path, const char* what, HttpResponse& resp, std::string& err,
+                         EsploraResultInfo* info);
 
     std::vector<std::string> bases_;
     size_t activeIndex_ = 0;

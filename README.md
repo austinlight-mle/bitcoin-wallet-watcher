@@ -104,7 +104,16 @@ Time: 2026-12-19 01:42:16 UTC
 | Signet | `https://mempool.space/signet/api` | none |
 | Regtest | `http://127.0.0.1:3000` (override for your Esplora/electrs) | none |
 
-Mempool.space's public endpoint rate-limited this machine after ~21 rapid requests, which is why **blockstream.info is the mainnet default**: 113 wallets completed a cycle in ~10 s with zero errors. For very large wallet counts or very short intervals, point the API URL at your own Esplora/electrs/Bitcoin Core REST service; the field accepts any HTTP(S) base URL.
+Mempool.space's public endpoint rate-limited this machine after ~21 rapid requests, which is why **blockstream.info is the mainnet default**. Free endpoints still throttle heavy use, so the engine also paces requests and backs off on HTTP 429.
+
+### Rate limits, request pacing and HTTP 429 handling
+
+- **Pacing:** wallet balance requests are spaced by `clamp(0.6 × interval / wallet count, 0.4 s, 1.5 s)` (fee-estimate requests are paced too). Examples: 4 wallets at a 5 s interval → one request every 0.75 s; 136 wallets at a 30 s interval → one request every 0.4 s, so a full cycle takes about 54 s and cycles run back-to-back while respecting the API limit. The startup log shows the pacing and expected cycle time (`API pacing: one request every …`).
+- **On HTTP 429:** the API client parses `Retry-After` (delta-seconds or HTTP-date; `X-RateLimit-Reset`/`RateLimit-Reset` as fallbacks). The engine logs a warning such as `API rate limit (HTTP 429) while checking balance of … Pausing 4s (Retry-After: 4s) and slowing wallet checks to one every 1.5s.`, pauses for `max(2 s, 2 × spacing, Retry-After)` (capped at 300 s), doubles the spacing (up to 10 s) and retries the **same** wallet, up to 3 retries (4 attempts). A transient 429 is therefore **not** recorded as a wallet error.
+- **If the limit persists:** after the retries are exhausted the wallet is marked `Error`, the rest of that cycle is skipped so remaining wallets are not hammered, the log says the cycle stopped early, and the next cycle is delayed by at least `max(10 s, 3 × spacing)` (the footer countdown reflects this delay). That next cycle resumes at the wallet that hit the limit (then wraps through the rest), so wallets that already succeeded in the cut-short cycle are not re-checked first.
+- **Recovery:** after 3 consecutive clean cycles the spacing is eased by 15% toward the initial target, so throughput recovers automatically once the API allows it.
+- **Provider fallback:** for the default mainnet configuration, a 429 on blockstream.info first tries mempool.space (and vice versa) before the engine-level pause/backoff applies. Custom API URLs use only the configured endpoint and the same pause/backoff logic.
+- For hundreds of wallets at short intervals on a strict free endpoint, the paced cycle may be longer than the configured interval; point **Bitcoin API URL** at your own Esplora/electrs instance for full-speed monitoring.
 
 ### Security and privacy
 
@@ -265,13 +274,13 @@ Automated with **real Bitcoin Core 32.1 in regtest**, the **real application UI*
 python tests\e2e\run_e2e.py --bitcoin-bin "C:\path\to\bitcoin-32.1\bin" --no-screenshots
 ```
 
-Required Python packages: `requests`, `pillow`, `pywinauto`. The run creates `tests\e2e_runtime\` (bitcoind data, logs, result.json) and cleans up its processes.
+Required Python packages: `requests`, `pillow`, `pywinauto`. The run creates `tests\e2e_runtime\` (bitcoind data, logs, result.json) and cleans up its processes. The Esplora mock supports a `rate_limit.json` control file (429 + `Retry-After` + cooldown) used to test rate-limit handling deterministically.
 
-Verified in the latest run (42 assertions, all passed):
+Verified in the latest run (47 assertions, all passed):
 
 The four fixture wallets deliberately mix the supported rules: **w1 direct, w2 BIP86, w3 direct, w4 direct**.
 
-1. First launch seeds Settings from `.env`; the mapping dialog shows Private key column first; UI file dialog + mapping import four verified regtest wallets (1 BIP86, 3 direct P2TR).
+1. First launch seeds Settings from `.env`; the mapping dialog shows Private key column first; UI file dialog + mapping import four verified regtest wallets (1 BIP86, 3 direct P2TR). The mock Esplora API is armed to answer the first balance request with **HTTP 429 + `Retry-After: 4`**; the test verifies the app logs `API rate limit (HTTP 429)`, pauses `4s`, slows pacing to 1.5 s, retries the same wallet and completes the cycle with **0 errors**. It also checks the startup pacing log (`one request every 0.75s`).
 2. First cycle sweeps w1 (direct, two UTXOs, 0.01 BTC → 0.00999746 BTC after a 254-sat fee at 1.5 sat/vB) and w2 (BIP86, 0.003 BTC → 0.00299833 BTC after 167 sats); w3/w4 below threshold remain untouched. **Bitcoin Core accepts both the direct-key and BIP86-tweaked taproot spends**; destination holds `0.01299579 BTC`; two Telegram notifications contain the details.
 3. A new 0.0007 BTC deposit to w3 (direct) is picked up on a later cycle; it combines with w3's existing 0.0002 UTXO into a 2-input, 169 vB sweep (`0.00089746 BTC`, 64-byte Schnorr witness per input) and a third notification. Destination: `0.01389325 BTC`.
 4. Changing the threshold to `0.00003 BTC` in Settings while monitoring is running logs a restart; w4 (direct) is then swept (`0.00004833 BTC`) and a fourth notification is sent. Destination: `0.01394158 BTC` in 4 UTXOs.

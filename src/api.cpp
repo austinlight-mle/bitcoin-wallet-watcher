@@ -10,8 +10,11 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 using nlohmann::json;
 
@@ -66,6 +69,62 @@ bool CrackUrl(const std::string& url, std::wstring& host, std::wstring& requestP
 }
 
 bool IsOkStatus(int status) { return status >= 200 && status < 300; }
+
+bool QueryResponseHeader(HINTERNET req, const wchar_t* name, std::wstring& out) {
+    wchar_t buf[256];
+    DWORD len = (DWORD)sizeof(buf);
+    if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_CUSTOM, name, buf, &len, WINHTTP_NO_HEADER_INDEX)) return false;
+    out.assign(buf);
+    return true;
+}
+
+bool AllDigits(const std::string& s) {
+    if (s.empty()) return false;
+    for (unsigned char c : s)
+        if (!std::isdigit(c)) return false;
+    return true;
+}
+
+// Parses Retry-After: either delta-seconds or an HTTP-date. Returns -1 when unparseable.
+long ParseRetryAfter(const std::wstring& raw) {
+    std::string v = util::Trim(util::Narrow(raw));
+    if (v.empty()) return -1;
+    if (AllDigits(v)) {
+        long sec = std::strtol(v.c_str(), nullptr, 10);
+        if (sec < 0) return 0;
+        return std::min<long>(sec, 3600);
+    }
+    SYSTEMTIME st{};
+    if (WinHttpTimeToSystemTime(raw.c_str(), &st)) {
+        FILETIME ft{};
+        if (SystemTimeToFileTime(&st, &ft)) {
+            ULARGE_INTEGER target{}, now{};
+            target.LowPart = ft.dwLowDateTime;
+            target.HighPart = ft.dwHighDateTime;
+            FILETIME nowFt{};
+            GetSystemTimeAsFileTime(&nowFt);
+            now.LowPart = nowFt.dwLowDateTime;
+            now.HighPart = nowFt.dwHighDateTime;
+            if (target.QuadPart <= now.QuadPart) return 0;
+            unsigned long long diffSec = (target.QuadPart - now.QuadPart) / 10000000ULL;
+            return (long)std::min<unsigned long long>(diffSec, 3600ULL);
+        }
+    }
+    return -1;
+}
+
+// Parses X-RateLimit-Reset / RateLimit-Reset (Unix epoch seconds, or delta seconds for RateLimit-Reset).
+long ParseRateLimitReset(const std::wstring& raw, bool epochPreferred) {
+    std::string v = util::Trim(util::Narrow(raw));
+    if (!AllDigits(v)) return -1;
+    long long n = std::strtoll(v.c_str(), nullptr, 10);
+    if (epochPreferred && n > 1000000000LL) {
+        long long now = (long long)std::time(nullptr);
+        if (n <= now) return 0;
+        return (long)std::min<long long>(n - now, 3600);
+    }
+    return (long)std::min<long long>(std::max<long long>(n, 0), 3600);
+}
 
 std::string ApiStatusError(const char* what, const HttpResponse& resp) {
     std::string base = std::string(what) + " failed (HTTP " + std::to_string(resp.status) + ")";
@@ -173,6 +232,14 @@ bool HttpClient::Request(const std::string& method, const std::string& url, cons
             break;
         }
         resp.status = (int)status;
+        if (status == 429 || status == 503) {
+            std::wstring h;
+            if (QueryResponseHeader(req, L"Retry-After", h)) resp.retryAfterSeconds = ParseRetryAfter(h);
+            if (resp.retryAfterSeconds < 0 && QueryResponseHeader(req, L"X-RateLimit-Reset", h))
+                resp.retryAfterSeconds = ParseRateLimitReset(h, true);
+            if (resp.retryAfterSeconds < 0 && QueryResponseHeader(req, L"RateLimit-Reset", h))
+                resp.retryAfterSeconds = ParseRateLimitReset(h, false);
+        }
         std::string data;
         const size_t kMaxResponse = 32u * 1024u * 1024u;
         for (;;) {
@@ -230,44 +297,62 @@ EsploraClient::EsploraClient(const AppConfig& cfg) {
     baseUrl_ = primary;
 }
 
-bool EsploraClient::GetWithFallback(const std::string& path, const char* what, HttpResponse& resp, std::string& err) {
+bool EsploraClient::GetWithFallback(const std::string& path, const char* what, HttpResponse& resp, std::string& err,
+                                    EsploraResultInfo* info) {
     err.clear();
-    if (!bases_.empty()) {
-        std::string lastErr;
-        for (size_t n = 0; n < bases_.size(); ++n) {
-            size_t idx = (activeIndex_ + n) % bases_.size();
-            HttpResponse attempt;
-            std::string terr;
-            if (http_.Request("GET", bases_[idx] + path, "", L"", attempt, terr)) {
-                if (IsOkStatus(attempt.status)) {
-                    activeIndex_ = idx;
-                    baseUrl_ = bases_[idx];
-                    resp = std::move(attempt);
-                    return true;
-                }
-                lastErr = ApiStatusError(what, attempt);
-                // Only fail over on rate limiting or server errors; client errors (e.g. 400) are final.
-                if (attempt.status != 429 && attempt.status < 500) {
-                    err = lastErr;
-                    return false;
-                }
-            } else {
-                lastErr = "Could not reach Bitcoin API: " + terr;
-            }
-        }
-        err = lastErr.empty() ? std::string("Bitcoin API request failed.") : lastErr;
+    if (info) *info = EsploraResultInfo();
+    if (bases_.empty()) {
+        err = initError_.empty() ? "Bitcoin API is not configured." : initError_;
         return false;
     }
-    err = initError_.empty() ? "Bitcoin API is not configured." : initError_;
+    std::string lastErr;
+    bool sawRateLimit = false;
+    int retryAfter = -1;
+    for (size_t n = 0; n < bases_.size(); ++n) {
+        size_t idx = (activeIndex_ + n) % bases_.size();
+        HttpResponse attempt;
+        std::string terr;
+        if (http_.Request("GET", bases_[idx] + path, "", L"", attempt, terr)) {
+            if (IsOkStatus(attempt.status)) {
+                activeIndex_ = idx;
+                baseUrl_ = bases_[idx];
+                resp = std::move(attempt);
+                return true;
+            }
+            if (attempt.status == 429) {
+                sawRateLimit = true;
+                if (attempt.retryAfterSeconds > retryAfter) retryAfter = (int)attempt.retryAfterSeconds;
+            }
+            lastErr = ApiStatusError(what, attempt);
+            // Rate limits and server errors may fail over to the next configured provider;
+            // other client errors (e.g. 400) are final.
+            if (attempt.status != 429 && attempt.status < 500) {
+                if (info && sawRateLimit) {
+                    info->rateLimited = true;
+                    info->retryAfterSeconds = retryAfter;
+                }
+                err = lastErr;
+                return false;
+            }
+        } else {
+            lastErr = "Could not reach Bitcoin API: " + terr;
+        }
+    }
+    if (info && sawRateLimit) {
+        info->rateLimited = true;
+        info->retryAfterSeconds = retryAfter;
+    }
+    err = lastErr.empty() ? std::string("Bitcoin API request failed.") : lastErr;
     return false;
 }
 
-bool EsploraClient::GetUtxos(const std::string& address, std::vector<bitcoin::Utxo>& out, std::string& err) {
+bool EsploraClient::GetUtxos(const std::string& address, std::vector<bitcoin::Utxo>& out, std::string& err,
+                             EsploraResultInfo* info) {
     out.clear();
     (void)address;
     // Address is passed through unchanged; validated bech32 addresses contain only URL-safe characters.
     HttpResponse resp;
-    if (!GetWithFallback("/address/" + address + "/utxo", "Balance check", resp, err)) return false;
+    if (!GetWithFallback("/address/" + address + "/utxo", "Balance check", resp, err, info)) return false;
     json arr = json::parse(resp.body, nullptr, false);
     if (arr.is_discarded() || !arr.is_array()) {
         err = "Bitcoin API returned an unexpected UTXO response.";
@@ -298,10 +383,10 @@ bool EsploraClient::GetUtxos(const std::string& address, std::vector<bitcoin::Ut
     return true;
 }
 
-bool EsploraClient::GetFeeRate(double& outSatVb, std::string& err) {
+bool EsploraClient::GetFeeRate(double& outSatVb, std::string& err, EsploraResultInfo* info) {
     outSatVb = 0;
     HttpResponse resp;
-    if (!GetWithFallback("/fee-estimates", "Fee estimate", resp, err)) return false;
+    if (!GetWithFallback("/fee-estimates", "Fee estimate", resp, err, info)) return false;
     json j = json::parse(resp.body, nullptr, false);
     if (j.is_discarded() || !j.is_object()) {
         err = "Bitcoin API returned an unexpected fee-estimate response.";

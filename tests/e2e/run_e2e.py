@@ -270,12 +270,24 @@ class E2E:
         self.import_csv(h, os.path.join(ROOT, 'tests', 'fixtures', 'e2e_wallets.csv'))
         self.shot(h, '03_imported.png')
         W, H = client_size(h)
+        # Make the mock API answer the first balance request with HTTP 429 + Retry-After: 4
+        # (cooldown shorter than 4 s so the paused retry succeeds).
+        with open(os.path.join(self.logs, 'rate_limit.json'), 'w', encoding='utf-8') as f:
+            json.dump({'requests': 1, 'retry_after': 4, 'cooldown': 1.0}, f)
         click_client(h, W - 101, 32)
-        self.wait_for(lambda: self.broadcast_count() >= 2, 20, 'first two sweep broadcasts')
+        self.wait_for(lambda: self.broadcast_count() >= 2, 25, 'first two sweep broadcasts after 429 backoff')
         self.wait_for(lambda: self.log_count('Cycle complete - 4 checked, 2 above threshold, 2 swept, 0 errors') >= 1,
-                      10, 'first cycle summary')
+                      15, 'first cycle summary after 429 backoff')
         time.sleep(0.9)
         self.shot(h, '04_first_sweeps.png')
+        self.check(any(e.get('event') == 'rate_limited' for e in self.esplora_events()), 'mock API returned HTTP 429 once')
+        self.check(self.log_count('API rate limit (HTTP 429)') >= 1,
+                   'app detected HTTP 429 and paused/retried instead of marking a wallet error')
+        self.check(self.log_count('Pausing 4s (Retry-After: 4s)') >= 1, 'app honored the Retry-After header')
+        self.check(not any('Balance check failed' in l for l in self.app_log()),
+                   'transient 429 did not surface as a wallet balance failure')
+        self.check(self.log_count('API pacing: one request every 0.75s') >= 1,
+                   'startup log reports request pacing for 4 wallets / 5 s')
         self.check(self.broadcast_count() == 2, 'first cycle broadcast exactly two transactions')
         self.mine(1)
         bal, n = self.dst_balance()
